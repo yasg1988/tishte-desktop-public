@@ -88,12 +88,16 @@ fn cycle(choice: usize, back: bool) -> usize {
     (choice + if back { AUTO } else { 1 }) % (AUTO + 1)
 }
 fn load(ctx: &Context, data: &[u8]) -> TextureHandle {
-    let im = image::load_from_memory(data).unwrap().to_rgba8();
-    ctx.load_texture(
-        "texture",
-        ColorImage::from_rgba_unmultiplied([im.width() as _, im.height() as _], &im),
-        TextureOptions::LINEAR,
-    )
+    let pixels = {
+        let im = image::load_from_memory(data).unwrap();
+        let size = [im.width() as usize, im.height() as usize];
+        if let Some(rgb) = im.as_rgb8() {
+            ColorImage::from_rgb(size, rgb)
+        } else {
+            ColorImage::from_rgba_unmultiplied(size, &im.into_rgba8())
+        }
+    };
+    ctx.load_texture("texture", pixels, TextureOptions::LINEAR)
 }
 fn daily(month: u16, hour: u16, day: u16) -> usize {
     if day == 0 {

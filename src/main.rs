@@ -214,6 +214,14 @@ impl Panel {
     }
 }
 impl eframe::App for Panel {
+    fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
+        // egui sizes the font atlas from the GL limit (often 16K).
+        // A narrower atlas grows vertically as new glyphs are requested.
+        if let Some(limit) = &mut input.max_texture_side {
+            *limit = (*limit).min(2048);
+        }
+    }
+
     fn clear_color(&self, _: &Visuals) -> [f32; 4] {
         [0.; 4]
     }
