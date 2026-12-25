@@ -1,9 +1,13 @@
 #![windows_subsystem = "windows"]
+mod calendar;
 mod desktop;
 mod lang;
+mod panel;
+mod search;
+mod system;
 use desktop::{Entry, Target};
 use eframe::egui::*;
-use lang::{LANGS, fold};
+use lang::LANGS;
 use std::{
     fs,
     path::PathBuf,
@@ -22,6 +26,8 @@ fn tile(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, s: &str, active: bool) -
         .interact(r, ui.id().with(id), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
+    let lift = ui.ctx().animate_bool_with_time(res.id, res.hovered(), 0.13);
+    let r = r.translate(vec2(0., -1.6 * lift));
     p.rect_filled(
         r,
         10,
@@ -67,11 +73,23 @@ fn logo(p: &Painter, center: Pos2) {
         ));
     }
 }
+fn short_title(s: &str, limit: usize) -> String {
+    if s.chars().count() <= limit {
+        s.to_owned()
+    } else {
+        s.chars()
+            .take(limit.saturating_sub(1))
+            .chain(['…'])
+            .collect()
+    }
+}
 fn preference() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|v| PathBuf::from(v).join("TishteDesktop").join("language.txt"))
 }
 struct Panel {
+    month: calendar::Month,
+    extra: panel::Extra,
     language: usize,
     apps: Vec<Entry>,
     windows: Vec<Entry>,
@@ -129,7 +147,19 @@ impl Panel {
         };
         Self {
             language,
-            apps: if demo { vec![] } else { desktop::programs() },
+            month: calendar::Month::current(),
+            extra: panel::Extra::new(cc, demo),
+            apps: if demo {
+                ["Тиште Studio", "Календарь", "Блокнот"]
+                    .into_iter()
+                    .map(|s| Entry {
+                        title: s.into(),
+                        target: Target::Shortcut(s.into()),
+                    })
+                    .collect()
+            } else {
+                desktop::programs()
+            },
             windows,
             tab: 0,
             query: String::new(),
@@ -147,153 +177,207 @@ impl eframe::App for Panel {
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(900));
-        if !self.demo && self.last.elapsed() > Duration::from_millis(850) {
-            self.windows = desktop::windows();
+        self.extra.refresh();
+        if self.extra.hotkey.as_ref().is_some_and(|k| k.pressed()) {
+            self.query.clear();
+            self.selected = 0;
+            self.tab = 0;
+            self.change_view(ctx, false);
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if self.last.elapsed() > Duration::from_millis(850) {
+            if !self.demo {
+                self.windows = desktop::windows();
+            }
+            self.extra.stats.refresh();
             self.last = Instant::now();
         }
+        CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ctx, |ui| self.draw_panel(ctx, ui));
+    }
+}
+impl Panel {
+    fn draw_panel(&mut self, ctx: &Context, ui: &mut Ui) {
         let l = LANGS[self.language];
-        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-            let a = ui.max_rect();
-            let w = a.width();
-            let h = a.height();
-            let p = ui.painter().clone();
-            let rect = |x, y, width, height| Rect::from_min_size(pos2(x, y), vec2(width, height));
-            p.rect_filled(a, 18, Color32::from_rgba_unmultiplied(12, 24, 42, 237));
-            p.rect_stroke(
-                a.shrink(0.5),
-                18,
-                Stroke::new(1., Color32::from_white_alpha(55)),
-                StrokeKind::Inside,
-            );
-            if ui
-                .interact(
-                    rect(6., 4., w - 170., 58.),
-                    ui.id().with("move"),
-                    Sense::drag(),
-                )
-                .drag_started()
+        let a = ui.max_rect();
+        let w = a.width();
+        let h = a.height();
+        let p = ui.painter().clone();
+        let rect = |x, y, width, height| Rect::from_min_size(pos2(x, y), vec2(width, height));
+        let accent = self.extra.tint;
+        p.rect_filled(
+            a,
+            18,
+            Color32::from_rgba_unmultiplied(
+                5 + accent.r() / 12,
+                10 + accent.g() / 14,
+                26 + accent.b() / 13,
+                222,
+            ),
+        );
+        p.rect_stroke(
+            a.shrink(0.5),
+            18,
+            Stroke::new(1., Color32::from_white_alpha(55)),
+            StrokeKind::Inside,
+        );
+        if self.extra.compact {
+            self.dock(ui);
+            return;
+        }
+        if tile(
+            ui,
+            rect(w - 151., 18., 35., 35.),
+            "bell",
+            "◉",
+            self.extra.notice,
+        )
+        .on_hover_text("Windows · Win + N")
+        .clicked()
+            && !self.demo
+        {
+            if self.extra.notice {
+                self.extra.notice = false;
+                self.tab = 3;
+                self.query.clear();
+            } else {
+                desktop::notifications();
+            }
+        }
+        if tile(ui, rect(w - 208., 18., 50., 35.), "dock", "▰", false)
+            .on_hover_text(l.bar)
+            .clicked()
+        {
+            self.change_view(ctx, true);
+            return;
+        }
+        if ui
+            .interact(
+                rect(6., 4., w - 280., 58.),
+                ui.id().with("move"),
+                Sense::drag(),
+            )
+            .drag_started()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        logo(&p, pos2(42., 36.));
+        label(&p, pos2(74., 34.), Align2::LEFT_CENTER, "Тиште", 26., INK);
+        label(
+            &p,
+            pos2(w - 229., 35.),
+            Align2::RIGHT_CENTER,
+            &desktop::clock(),
+            19.,
+            MINT,
+        );
+        if tile(ui, rect(w - 108., 18., 37., 35.), "min", "—", false).clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if tile(ui, rect(w - 60., 18., 37., 35.), "close", "×", false)
+            .on_hover_text(l.close)
+            .clicked()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let step = (w - 40.) / 4.;
+        for (i, loc) in LANGS.iter().enumerate() {
+            if tile(
+                ui,
+                rect(24. + step * i as f32, 72., step - 8., 34.),
+                ("lang", i),
+                loc.name,
+                self.language == i,
+            )
+            .clicked()
             {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            logo(&p, pos2(42., 36.));
-            label(&p, pos2(74., 34.), Align2::LEFT_CENTER, "Тиште", 26., INK);
-            label(
-                &p,
-                pos2(w - 128., 35.),
-                Align2::RIGHT_CENTER,
-                &desktop::clock(),
-                19.,
-                MINT,
-            );
-            if tile(ui, rect(w - 108., 18., 37., 35.), "min", "—", false).clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-            }
-            if tile(ui, rect(w - 60., 18., 37., 35.), "close", "×", false)
-                .on_hover_text(l.close)
-                .clicked()
-            {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-            let step = (w - 40.) / 4.;
-            for (i, loc) in LANGS.iter().enumerate() {
-                if tile(
-                    ui,
-                    rect(24. + step * i as f32, 72., step - 8., 34.),
-                    ("lang", i),
-                    loc.name,
-                    self.language == i,
-                )
-                .clicked()
+                self.language = i;
+                if !self.demo
+                    && let Some(file) = preference()
                 {
-                    self.language = i;
-                    if !self.demo {
-                        if let Some(file) = preference() {
-                            let _ = fs::create_dir_all(file.parent().unwrap())
-                                .and_then(|_| fs::write(file, loc.code));
-                        }
-                    }
+                    let _ = fs::create_dir_all(file.parent().unwrap())
+                        .and_then(|_| fs::write(file, loc.code));
                 }
             }
-            let field = rect(24., 122., w - 48., 48.);
-            p.rect_filled(field, 12, Color32::from_white_alpha(15));
-            p.circle_stroke(pos2(48., 144.), 7., Stroke::new(2., MUTED));
-            p.line_segment([pos2(53., 149.), pos2(59., 155.)], Stroke::new(2., MUTED));
-            let edit = ui.put(
-                rect(72., 134., w - 130., 26.),
-                TextEdit::singleline(&mut self.query)
-                    .font(FontId::proportional(17.))
-                    .hint_text(RichText::new(l.search).color(MUTED))
-                    .frame(false)
-                    .text_color(INK),
-            );
-            if self.focus {
-                edit.request_focus();
-                self.focus = false;
-            }
-            if edit.changed() {
-                self.selected = 0;
-                self.error = false;
-            }
-            if !self.query.is_empty()
-                && tile(ui, rect(w - 66., 130., 32., 32.), "clear", "×", false).clicked()
-            {
+        }
+        let field = rect(24., 122., w - 48., 48.);
+        p.rect_filled(field, 12, Color32::from_white_alpha(15));
+        p.circle_stroke(pos2(48., 144.), 7., Stroke::new(2., MUTED));
+        p.line_segment([pos2(53., 149.), pos2(59., 155.)], Stroke::new(2., MUTED));
+        let edit = ui.put(
+            rect(72., 134., w - 130., 26.),
+            TextEdit::singleline(&mut self.query)
+                .font(FontId::proportional(17.))
+                .hint_text(RichText::new(l.search).color(MUTED))
+                .frame(false)
+                .text_color(INK),
+        );
+        if self.focus {
+            edit.request_focus();
+            self.focus = false;
+        }
+        if edit.changed() {
+            self.selected = 0;
+            self.error = false;
+        }
+        if !self.query.is_empty()
+            && tile(ui, rect(w - 66., 130., 32., 32.), "clear", "×", false).clicked()
+        {
+            self.query.clear();
+            self.focus = true;
+            self.selected = 0;
+        }
+        let searching = !self.query.trim().is_empty();
+        let mut activate = None;
+        let mut moved = edit.changed() || self.focus;
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if esc {
+            if self.query.is_empty() {
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            } else {
                 self.query.clear();
                 self.focus = true;
                 self.selected = 0;
             }
-            let alt = fold(self.query.trim());
-            let mut activate = None;
-            let mut moved = edit.changed() || self.focus;
-            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-            if esc {
-                if self.query.is_empty() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close)
-                } else {
-                    self.query.clear();
-                    self.focus = true;
-                    self.selected = 0;
+        }
+        for (i, title) in [l.windows, l.apps, l.pins, l.widgets, l.calendar]
+            .iter()
+            .enumerate()
+        {
+            if tile(
+                ui,
+                rect(24. + i as f32 * 119., 186., 113., 33.),
+                ("tab", i),
+                title,
+                self.tab == i && !searching,
+            )
+            .clicked()
+            {
+                self.tab = i;
+                moved = true;
+                self.query.clear();
+                self.selected = 0;
+                self.focus = true;
+                self.error = false;
+                if i == 1 && !self.demo {
+                    self.apps = desktop::programs()
                 }
             }
-            for (i, title) in [l.windows, l.apps].iter().enumerate() {
-                if tile(
-                    ui,
-                    rect(24. + i as f32 * 187., 186., 179., 33.),
-                    ("tab", i),
-                    title,
-                    self.tab == i && alt.is_empty(),
-                )
-                .clicked()
-                {
-                    self.tab = i;
-                    moved = true;
-                    self.query.clear();
-                    self.selected = 0;
-                    self.focus = true;
-                    self.error = false;
-                    if i == 1 && !self.demo {
-                        self.apps = desktop::programs()
-                    }
-                }
-            }
-            let mut hits: Vec<_> = self
-                .windows
-                .iter()
-                .chain(self.apps.iter())
-                .filter(|e| {
-                    if alt.is_empty() {
-                        matches!(e.target, Target::Window(_)) == (self.tab == 0)
-                    } else {
-                        fold(&e.title).contains(&alt)
-                    }
-                })
-                .collect();
-            if !alt.is_empty() {
-                let q = self.query.trim().to_lowercase();
-                hits.sort_by_key(|e| {
-                    let t = e.title.to_lowercase();
-                    (!t.contains(&q), !t.starts_with(&q))
-                });
-            }
+        }
+        let hits: Vec<_> = if !self.query.trim().is_empty() {
+            search::results(self.windows.iter().chain(self.apps.iter()), &self.query)
+        } else {
+            match self.tab{
+            0=>self.windows.iter().collect(),1=>self.apps.iter().collect(),
+            2=>self.apps.iter().filter(|e|matches!(&e.target,Target::Shortcut(path) if self.extra.pins.contains(path))).collect(),
+            _=>vec![]}
+        };
+        if self.tab == 4 && self.query.trim().is_empty() {
+            self.month.draw(ui, self.language);
+        } else if self.tab == 3 && self.query.trim().is_empty() {
+            self.widgets(ui);
+        } else {
             label(
                 &p,
                 pos2(w - 27., 202.),
@@ -336,7 +420,7 @@ impl eframe::App for Panel {
                         .show(ui, |ui| {
                             for (j, &entry) in hits.iter().enumerate() {
                                 let (r, res) = ui.allocate_exact_size(
-                                    vec2(ui.available_width() - 8., 43.),
+                                    vec2(ui.available_width() - 48., 43.),
                                     Sense::click(),
                                 );
                                 let p = ui.painter();
@@ -396,6 +480,25 @@ impl eframe::App for Panel {
                                         MINT,
                                     );
                                 }
+                                if let Target::Shortcut(path) = &entry.target {
+                                    let pinned = self.extra.pins.contains(path);
+                                    let btn = Rect::from_center_size(
+                                        r.right_center() + vec2(21., 0.),
+                                        vec2(32., 32.),
+                                    );
+                                    if tile(
+                                        ui,
+                                        btn,
+                                        ("pin", j),
+                                        if pinned { "★" } else { "☆" },
+                                        pinned,
+                                    )
+                                    .on_hover_text(l.pins)
+                                    .clicked()
+                                    {
+                                        self.error = !self.extra.toggle_pin(path, self.demo);
+                                    }
+                                }
                                 if res.on_hover_text(&entry.title).clicked() {
                                     activate = Some(entry.target.clone());
                                 }
@@ -403,80 +506,77 @@ impl eframe::App for Panel {
                         });
                 },
             );
-            p.hline(
-                24.0..=w - 24.,
-                h - 67.,
-                Stroke::new(1., Color32::from_white_alpha(25)),
-            );
-            label(
-                &p,
-                pos2(25., h - 34.),
-                Align2::LEFT_CENTER,
-                if self.error { l.error } else { l.music },
-                14.,
-                if self.error {
-                    Color32::LIGHT_RED
-                } else {
-                    MUTED
-                },
-            );
-            for (i, s) in ["|◀", "▶ II", "▶|"].iter().enumerate() {
-                if tile(
-                    ui,
-                    rect(147. + i as f32 * 54., h - 51., 47., 34.),
-                    ("media", i),
-                    s,
-                    false,
-                )
-                .clicked()
-                    && !self.demo
-                {
-                    desktop::media(i);
-                }
+        }
+        p.hline(
+            24.0..=w - 24.,
+            h - 67.,
+            Stroke::new(1., Color32::from_white_alpha(25)),
+        );
+        let track = short_title(&self.extra.track, 22);
+        label(
+            &p.with_clip_rect(rect(24., h - 59., 195., 48.)),
+            pos2(25., h - 34.),
+            Align2::LEFT_CENTER,
+            if self.error {
+                l.error
+            } else if !self.extra.track.is_empty() {
+                &track
+            } else {
+                l.music
+            },
+            14.,
+            if self.error {
+                Color32::LIGHT_RED
+            } else {
+                MUTED
+            },
+        );
+        if !self.extra.track.is_empty() {
+            ui.interact(
+                rect(24., h - 59., 195., 48.),
+                ui.id().with("track"),
+                Sense::hover(),
+            )
+            .on_hover_text(&self.extra.track);
+        }
+        for (i, s) in ["|◀", "▶ II", "▶|"].iter().enumerate() {
+            if tile(
+                ui,
+                rect(222. + i as f32 * 54., h - 51., 47., 34.),
+                ("media", i),
+                s,
+                false,
+            )
+            .clicked()
+                && !self.demo
+            {
+                desktop::media(i);
             }
-            label(
-                &p,
-                pos2(w - 25., h - 34.),
-                Align2::RIGHT_CENTER,
-                &format!("Enter  {}     Esc  {}", l.open, l.close),
-                13.,
-                MUTED,
-            );
-            if let Some(target) = activate {
-                if !self.demo {
-                    self.error = !desktop::open(&target);
-                    if !self.error {
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                        self.focus = true;
-                    }
-                }
+        }
+        label(
+            &p,
+            pos2(w - 25., h - 34.),
+            Align2::RIGHT_CENTER,
+            &format!("Enter  {}     Esc  {}", l.open, l.close),
+            13.,
+            MUTED,
+        );
+        if let Some(target) = activate
+            && !self.demo
+        {
+            self.error = !desktop::open(&target);
+            if !self.error {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                self.focus = true;
             }
-        });
+        }
     }
 }
 fn main() -> eframe::Result {
-    let mut pixels = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64 {
-        for x in 0..64 {
-            let v = vec2(x as f32 - 31.5, y as f32 - 31.5);
-            let mut c = if v.length() < 32.0 {
-                PANEL
-            } else {
-                Color32::TRANSPARENT
-            };
-            for i in 0..8 {
-                let u = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-                if (v.dot(u) - 16.).abs() / 11. + v.dot(u.rot90()).abs() / 5. < 1. {
-                    c = if i % 2 == 0 {
-                        MINT
-                    } else {
-                        Color32::from_rgb(114, 169, 248)
-                    };
-                }
-            }
-            pixels.extend_from_slice(&c.to_array());
-        }
-    }
+    let pixels = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .expect("embedded icon")
+        .into_rgba8()
+        .into_raw();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_icon(IconData {

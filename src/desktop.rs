@@ -24,26 +24,26 @@ pub struct Entry {
 }
 
 pub fn backdrop(cc: &eframe::CreationContext<'_>) {
-    if let Ok(handle) = cc.window_handle() {
-        if let RawWindowHandle::Win32(w) = handle.as_raw() {
-            let hwnd = w.hwnd.get() as HWND;
-            // DWM may decline the backdrop on older systems or remote desktops.
-            unsafe {
-                let kind = DWMSBT_TRANSIENTWINDOW;
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE as u32,
-                    (&kind as *const i32).cast(),
-                    4,
-                );
-                let round = DWMWCP_ROUND;
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                    (&round as *const i32).cast(),
-                    4,
-                );
-            }
+    if let Ok(handle) = cc.window_handle()
+        && let RawWindowHandle::Win32(w) = handle.as_raw()
+    {
+        let hwnd = w.hwnd.get() as HWND;
+        // DWM may decline the backdrop on older systems or remote desktops.
+        unsafe {
+            let kind = DWMSBT_TRANSIENTWINDOW;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&kind as *const i32).cast(),
+                4,
+            );
+            let round = DWMWCP_ROUND;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&round as *const i32).cast(),
+                4,
+            );
         }
     }
 }
@@ -175,6 +175,33 @@ pub fn media(i: usize) {
     unsafe {
         keybd_event(k, 0, 0, 0);
         keybd_event(k, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+// Request the standard Windows notification center without reading its contents.
+pub fn notifications() {
+    unsafe {
+        if [VK_LWIN, VK_RWIN, VK_MENU, VK_CONTROL, VK_SHIFT, VK_N]
+            .iter()
+            .any(|key| GetAsyncKeyState(*key as i32) < 0)
+        {
+            return;
+        }
+        let mut keys = [INPUT::default(); 4];
+        for (input, (key, flags)) in keys.iter_mut().zip([
+            (VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+            (VK_N, 0),
+            (VK_N, KEYEVENTF_KEYUP),
+            (VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ]) {
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous.ki = KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            };
+        }
+        SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32);
     }
 }
 

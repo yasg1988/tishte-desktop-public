@@ -1,5 +1,9 @@
 #[derive(Clone, Copy)]
 pub struct Words {
+    pub calendar: &'static str,
+    pub pins: &'static str,
+    pub widgets: &'static str,
+    pub bar: &'static str,
     pub code: &'static str,
     pub name: &'static str,
     pub search: &'static str,
@@ -13,6 +17,10 @@ pub struct Words {
 }
 pub const LANGS: [Words; 4] = [
     Words {
+        pins: "Избранное",
+        widgets: "Виджеты",
+        bar: "Панель",
+        calendar: "Календарь",
         code: "ru",
         name: "Русский",
         search: "Поиск окон и программ",
@@ -25,6 +33,10 @@ pub const LANGS: [Words; 4] = [
         error: "Не удалось открыть",
     },
     Words {
+        pins: "Келшыше",
+        widgets: "Виджет-влак",
+        bar: "Панель",
+        calendar: "Календарь",
         code: "mhr",
         name: "Олык марий",
         search: "Кычалмаш",
@@ -37,6 +49,10 @@ pub const LANGS: [Words; 4] = [
         error: "Почын кертме огыл",
     },
     Words {
+        pins: "Келшӹшӹ",
+        widgets: "Виджетвлӓ",
+        bar: "Панель",
+        calendar: "Календарь",
         code: "mrj",
         name: "Кырык мары",
         search: "Кӹчӓлмӓш",
@@ -49,6 +65,10 @@ pub const LANGS: [Words; 4] = [
         error: "Пачаш ӹш ли",
     },
     Words {
+        pins: "Сайланган",
+        widgets: "Виджетлар",
+        bar: "Такта",
+        calendar: "Календарь",
         code: "tt",
         name: "Татарча",
         search: "Тәрәзәләр һәм кушымталар эзләү",
@@ -99,7 +119,8 @@ mod tests {
         for (i, l) in LANGS.iter().enumerate() {
             assert_eq!(index(l.code), i);
             for t in [
-                l.name, l.search, l.windows, l.apps, l.empty, l.open, l.close, l.music, l.error,
+                l.pins, l.widgets, l.bar, l.name, l.search, l.windows, l.apps, l.empty, l.open,
+                l.close, l.music, l.error,
             ] {
                 assert!(!t.is_empty());
             }
