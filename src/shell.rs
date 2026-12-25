@@ -252,6 +252,15 @@ impl Shell {
     pub fn new(ctx: &Context, demo: bool) -> Self {
         let tour = tour();
         let film = if tour { Film::new() } else { None };
+        let choice = restore(&read("theme.txt"), AUTO);
+        let current = if tour {
+            0
+        } else if choice == AUTO {
+            let now = calendar::today();
+            daily(now.wMonth, now.wHour, now.wDay)
+        } else {
+            choice
+        };
         Self {
             menu: false,
             zen: false,
@@ -259,12 +268,12 @@ impl Shell {
             autohide: !tour && read("hide.txt") == "1",
             only_pins: false,
             previews: HashMap::new(),
-            choice: restore(&read("theme.txt"), AUTO),
+            choice,
             gallery: None,
             thumbs: HashMap::new(),
-            current: 0,
-            bg: load(ctx, THEMES[0].0),
-            blur: load(ctx, THEMES[0].1),
+            current,
+            bg: load(ctx, THEMES[current].0),
+            blur: load(ctx, THEMES[current].1),
             logo: load(ctx, include_bytes!("../assets/icon.png")),
             icons: HashMap::new(),
             desk: if demo {
@@ -417,6 +426,9 @@ impl Shell {
         let p = ui.painter().clone();
         let now = calendar::today();
         let l = LANGS[app.language];
+        if self.gallery.is_none() {
+            self.thumbs.clear();
+        }
         if let Some(f) = &mut self.film {
             f.step(&ctx)
         }
@@ -1132,6 +1144,7 @@ impl Shell {
                                 self.gallery = None;
                             }
                         });
+                        self.thumbs.retain(|i, _| *i / 10 == page);
                         for row in 0..2 {
                             ui.horizontal(|ui| {
                                 for col in 0..5 {
