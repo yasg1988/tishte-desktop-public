@@ -15,7 +15,7 @@ pub struct Extra {
     pub home: Option<PathBuf>,
     pub timer: Option<Instant>,
     pub notice: bool,
-    tx: Sender<Update>,
+    pub(super) tx: Sender<Update>,
     rx: Receiver<Update>,
     next_check: Instant,
 }
@@ -69,7 +69,7 @@ impl Extra {
             weather: if demo {
                 "−7 °C".into()
             } else {
-                "°C".into()
+                "— °C".into()
             },
             folder: None,
             home,
@@ -170,8 +170,7 @@ impl Panel {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let mut expand = head.clicked();
-        if tile(ui, pos(66., 94.), "start", "Тиште", true).clicked() {
-            expand = true;
+        if expand {
             self.tab = 0;
             self.query.clear();
         }
@@ -183,14 +182,14 @@ impl Panel {
         } else {
             format!("{}  ·  {}", l.windows, self.windows.len())
         };
-        let mut x = 171.;
+        let mut x = 72.;
         for (i, e) in self
             .apps
             .iter()
             .filter(
                 |e| matches!(&e.target,Target::Shortcut(path) if self.extra.pins.contains(path)),
             )
-            .take(2)
+            .take(4)
             .enumerate()
         {
             let symbol = e

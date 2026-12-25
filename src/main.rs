@@ -2,8 +2,10 @@
 mod calendar;
 mod desktop;
 mod lang;
+mod native;
 mod panel;
 mod search;
+mod shell;
 mod system;
 use desktop::{Entry, Target};
 use eframe::egui::*;
@@ -88,6 +90,7 @@ fn preference() -> Option<PathBuf> {
         .map(|v| PathBuf::from(v).join("TishteDesktop").join("language.txt"))
 }
 struct Panel {
+    shell: Option<shell::Shell>,
     month: calendar::Month,
     extra: panel::Extra,
     language: usize,
@@ -120,6 +123,7 @@ impl Panel {
                 }
             }
         }
+        shell::fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
         cc.egui_ctx.set_visuals(Visuals::dark());
         let arg = std::env::args().find_map(|s| s.strip_prefix("--lang=").map(str::to_owned));
@@ -128,7 +132,9 @@ impl Panel {
             &arg.or_else(|| preference().and_then(|p| fs::read_to_string(p).ok()))
                 .unwrap_or_default(),
         );
-        let windows = if demo {
+        let windows = if shell::tour() {
+            Vec::new()
+        } else if demo {
             [
                 "Тиште Studio",
                 "Йошкар-Ола   ·   2026",
@@ -146,9 +152,10 @@ impl Panel {
             desktop::windows()
         };
         Self {
+            shell: (!shell::classic()).then(|| shell::Shell::new(&cc.egui_ctx, demo)),
             language,
             month: calendar::Month::current(),
-            extra: panel::Extra::new(cc, demo),
+            extra: panel::Extra::new(cc, demo || shell::tour()),
             apps: if demo {
                 ["Тиште Studio", "Календарь", "Блокнот"]
                     .into_iter()
@@ -182,19 +189,30 @@ impl eframe::App for Panel {
             self.query.clear();
             self.selected = 0;
             self.tab = 0;
-            self.change_view(ctx, false);
+            if let Some(sh) = self.shell.as_mut() {
+                sh.menu = true;
+                sh.zen = false;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            } else {
+                self.change_view(ctx, false);
+            }
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         if self.last.elapsed() > Duration::from_millis(850) {
-            if !self.demo {
+            if !self.demo && !shell::tour() {
                 self.windows = desktop::windows();
             }
             self.extra.stats.refresh();
             self.last = Instant::now();
         }
-        CentralPanel::default()
-            .frame(Frame::NONE)
-            .show(ctx, |ui| self.draw_panel(ctx, ui));
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            if let Some(mut sh) = self.shell.take() {
+                sh.draw(self, ui);
+                self.shell = Some(sh);
+            } else {
+                self.draw_panel(ctx, ui)
+            }
+        });
     }
 }
 impl Panel {
@@ -584,10 +602,22 @@ fn main() -> eframe::Result {
                 width: 64,
                 height: 64,
             })
-            .with_inner_size([670., 548.])
-            .with_resizable(false)
+            .with_inner_size(if shell::classic() {
+                [670., 548.]
+            } else {
+                [1280., 720.]
+            })
+            .with_maximized(
+                !shell::classic() && !std::env::args().any(|s| s == "--tour" || s == "--windowed"),
+            )
+            .with_min_inner_size(if shell::classic() {
+                [670., 76.]
+            } else {
+                [900., 630.]
+            })
+            .with_resizable(!shell::classic())
             .with_decorations(false)
-            .with_transparent(true),
+            .with_transparent(shell::classic()),
         centered: true,
         ..Default::default()
     };

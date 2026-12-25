@@ -5,7 +5,7 @@ pub struct Month {
     year: i32,
     month: i32,
 }
-fn today() -> SYSTEMTIME {
+pub fn today() -> SYSTEMTIME {
     let mut t = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut t) };
     t
