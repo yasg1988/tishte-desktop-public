@@ -51,7 +51,9 @@ impl Hotkey {
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 if msg.message == WM_HOTKEY {
                     wake.store(true, Ordering::Release);
-                    ShowWindowAsync(hwnd as HWND, SW_RESTORE);
+                    if IsIconic(hwnd as HWND) != 0 {
+                        ShowWindowAsync(hwnd as HWND, SW_RESTORE);
+                    }
                     SetForegroundWindow(hwnd as HWND);
                     ctx.request_repaint();
                 }

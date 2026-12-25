@@ -5,8 +5,11 @@ mod lang;
 mod native;
 mod panel;
 mod search;
+mod shelf;
 mod shell;
+mod startup;
 mod system;
+mod taskbar;
 use desktop::{Entry, Target};
 use eframe::egui::*;
 use lang::LANGS;
@@ -89,7 +92,38 @@ fn preference() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|v| PathBuf::from(v).join("TishteDesktop").join("language.txt"))
 }
+#[derive(Default)]
+struct Session {
+    requested: bool,
+    guard: Option<taskbar::Guard>,
+    shelf: Option<shelf::Shelf>,
+    failed: bool,
+}
+impl Session {
+    fn poll(&mut self, ctx: &Context, hwnd: isize) -> bool {
+        if self.requested && ctx.cumulative_frame_nr() >= 2 {
+            self.requested = false;
+            if let Some(shelf) = shelf::Shelf::new(hwnd, ctx.clone())
+                && let Ok(guard) = taskbar::Guard::start(hwnd)
+            {
+                self.shelf = Some(shelf);
+                self.guard = Some(guard);
+            } else {
+                self.failed = true;
+            }
+        }
+        if self.guard.as_ref().is_some_and(|guard| !guard.is_alive())
+            || self.shelf.as_ref().is_some_and(|s| !s.alive())
+        {
+            self.guard.take();
+            self.shelf.take();
+            self.failed = true;
+        }
+        self.shelf.as_ref().is_some_and(|s| s.requested())
+    }
+}
 struct Panel {
+    session: Session,
     shell: Option<shell::Shell>,
     month: calendar::Month,
     extra: panel::Extra,
@@ -152,6 +186,7 @@ impl Panel {
             desktop::windows()
         };
         Self {
+            session: Session::default(),
             shell: (!shell::classic()).then(|| shell::Shell::new(&cc.egui_ctx, demo)),
             language,
             month: calendar::Month::current(),
@@ -185,12 +220,17 @@ impl eframe::App for Panel {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(900));
         self.extra.refresh();
-        if self.extra.hotkey.as_ref().is_some_and(|k| k.pressed()) {
+        if self.session.requested {
+            ctx.request_repaint();
+        }
+        if self.session.poll(ctx, self.extra.hwnd)
+            || self.extra.hotkey.as_ref().is_some_and(|k| k.pressed())
+        {
             self.query.clear();
             self.selected = 0;
             self.tab = 0;
             if let Some(sh) = self.shell.as_mut() {
-                sh.menu = true;
+                sh.start_menu();
                 sh.zen = false;
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             } else {
@@ -591,6 +631,40 @@ impl Panel {
     }
 }
 fn main() -> eframe::Result {
+    if taskbar::run_watchdog() {
+        return Ok(());
+    }
+    let flag = |s: &str| std::env::args().any(|v| v == s);
+    for (arg, cmd) in [
+        (
+            "--install-startup",
+            startup::install as fn() -> std::io::Result<()>,
+        ),
+        ("--disable-startup", startup::uninstall),
+    ] {
+        if flag(arg) {
+            std::process::exit(if cmd().is_ok() { 0 } else { 1 })
+        }
+    }
+    if flag("--startup-status") {
+        std::process::exit(match startup::enabled() {
+            Ok(true) => 0,
+            Ok(false) => 2,
+            Err(_) => 1,
+        })
+    }
+    let standard = !shell::classic() && !shell::tour() && !flag("--demo") && !flag("--windowed");
+    let _instance = if standard {
+        match startup::claim() {
+            Ok(Some(v)) => Some(v),
+            Ok(None) => return Ok(()),
+            Err(_) => std::process::exit(1),
+        }
+    } else {
+        None
+    };
+    let integrated = standard && (flag("--integrated") || startup::enabled().unwrap_or(false));
+
     let pixels = image::load_from_memory(include_bytes!("../assets/icon.png"))
         .expect("embedded icon")
         .into_rgba8()
@@ -624,6 +698,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Тиште",
         options,
-        Box::new(|cc| Ok(Box::new(Panel::new(cc)))),
+        Box::new(move |cc| {
+            let mut panel = Panel::new(cc);
+            if standard {
+                startup::mark_window(panel.extra.hwnd);
+            }
+            panel.session.requested = integrated;
+            Ok(Box::new(panel))
+        }),
     )
 }

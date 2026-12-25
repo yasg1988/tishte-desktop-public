@@ -111,7 +111,20 @@ fn text(p: &Painter, pt: Pos2, s: &str, sz: f32, col: Color32) {
     } else {
         FontFamily::Proportional
     };
-    p.text(pt, Align2::CENTER_CENTER, s, FontId::new(sz, family), col);
+    let font = FontId::new(sz, family);
+    let shadow = if col == Color32::WHITE {
+        Color32::from_black_alpha(120)
+    } else {
+        Color32::from_white_alpha(120)
+    };
+    p.text(
+        pt + vec2(0., 1.),
+        Align2::CENTER_CENTER,
+        s,
+        font.clone(),
+        shadow,
+    );
+    p.text(pt, Align2::CENTER_CENTER, s, font, col);
 }
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.))
@@ -157,6 +170,7 @@ pub struct Shell {
     page: usize,
     workspace: usize,
     win: bool,
+    clear: bool,
     animate: bool,
     started: Instant,
     film: Option<Film>,
@@ -219,6 +233,13 @@ impl Film {
     }
 }
 impl Shell {
+    pub fn start_menu(&mut self) {
+        self.menu = true;
+        self.zen = false;
+        self.page = 0;
+        self.win = false;
+        self.only_pins = false;
+    }
     pub fn new(ctx: &Context, demo: bool) -> Self {
         let tour = tour();
         let film = if tour { Film::new() } else { None };
@@ -243,6 +264,7 @@ impl Shell {
             page: 0,
             workspace: 0,
             win: false,
+            clear: read("glass.txt") != "dense",
             animate: tour || read("motion.txt") != "0",
             started: Instant::now(),
             tour,
@@ -262,81 +284,125 @@ impl Shell {
         text(
             p,
             r.center(),
-            &short_title(&e.title, 1),
+            &e.title.chars().next().unwrap_or('•').to_string(),
             18.,
             Color32::WHITE,
         )
     }
     fn glass(&self, p: &Painter, a: Rect, r: Rect, radius: u8) {
         let dark = matches!(self.current, 2 | 5 | 6 | 7);
-        let rel = |pt: Pos2| ((pt - a.min) / a.size()).to_pos2();
         let size = self.bg.size_vec2();
-        let ratio = (a.width() / size.x).max(a.height() / size.y);
-        let crop = Rect::from_center_size(pos2(0.5, 0.5), a.size() / size / ratio);
-        let area = Rect::from_min_max(
-            crop.lerp_inside(rel(r.min).to_vec2()),
-            crop.lerp_inside(rel(r.max).to_vec2()),
-        );
-        for i in [3., 6., 10.] {
+        let scaled = size * (a.width() / size.x).max(a.height() / size.y);
+        let uv = |pt: Pos2| pos2(0.5, 0.5) + (pt - a.center()) / scaled;
+        let tint = match self.current {
+            1 | 4 => [255, 235, 221],
+            2 | 5 => [11, 23, 58],
+            6 => [3, 28, 37],
+            7 => [34, 10, 30],
+            3 => [233, 250, 255],
+            _ => [232, 255, 249],
+        };
+        let alpha = if self.clear {
+            if dark { 74 } else { 88 }
+        } else if dark {
+            174
+        } else {
+            182
+        };
+        let cap = (r.width().min(r.height()) * 0.5).min(radius as f32);
+        for i in [3., 6., 10., 14.] {
             p.rect_filled(
-                r.translate(vec2(0., i * 0.65)).expand(i * 0.4),
+                r.translate(vec2(0., i * 0.5)).expand(i * 0.32),
                 radius,
-                Color32::from_black_alpha(10),
+                Color32::from_black_alpha(9),
             );
         }
-        // A thin inset lens shows a magnified edge around the frosted centre.
-        let lens = Rect::from_center_size(area.center(), area.size() * 0.92);
+        let area = Rect::from_min_max(uv(r.min), uv(r.max));
         p.add(
             eframe::epaint::RectShape::filled(r, radius, Color32::WHITE)
-                .with_texture(self.bg.id(), lens),
+                .with_texture(self.blur.id(), area),
         );
-        p.add(
-            eframe::epaint::RectShape::filled(
-                r.shrink(2.),
-                radius.saturating_sub(2),
-                Color32::WHITE,
-            )
-            .with_texture(self.blur.id(), area),
-        );
-        let rgb = match self.current {
-            1 | 4 => [255, 232, 213],
-            2 | 5 => [15, 37, 81],
-            6 => [4, 40, 42],
-            7 => [57, 16, 46],
-            3 => [227, 249, 255],
-            _ => [215, 255, 245],
+        // Eight concentric rings sample the wallpaper along each surface normal.
+        // The curve becomes steeper near the outer edge of the lens.
+        let mut mesh = eframe::epaint::Mesh::with_texture(self.bg.id());
+        let light = if self.animate && !self.tour {
+            p.ctx().pointer_hover_pos().unwrap_or(a.left_top())
+        } else {
+            a.left_top()
         };
+        let steps = 12usize;
+        let stride = 4 * (steps + 1);
+        for layer in 0..=8 {
+            let q = layer as f32 / 8.;
+            let inset = q * cap.min(10.);
+            for (j, corner) in [
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let d = *corner - r.center();
+                let s = vec2(d.x.signum(), d.y.signum());
+                let center = *corner - s * cap;
+                for i in 0..=steps {
+                    let normal = Vec2::angled(
+                        (j as f32 - 1. + i as f32 / steps as f32) * std::f32::consts::FRAC_PI_2,
+                    );
+                    let pt = center + normal * (cap - inset);
+                    let bend = normal * ((1. - q).powi(3) * cap.min(22.) * 0.85);
+                    let shine = normal.dot((light - pt).normalized()).max(0.).powi(4);
+                    let opacity = ((1. - q).powi(2) * (125. + shine * 115.)) as u8;
+                    mesh.vertices.push(eframe::epaint::Vertex {
+                        pos: pt,
+                        uv: uv(pt - bend),
+                        color: Color32::from_white_alpha(opacity),
+                    });
+                }
+            }
+        }
+        for layer in 0..8 {
+            for i in 0..stride {
+                let left = (layer * stride + i) as u32;
+                let right = (layer * stride + (i + 1) % stride) as u32;
+                mesh.add_triangle(left, right, left + stride as u32);
+                mesh.add_triangle(right, right + stride as u32, left + stride as u32);
+            }
+        }
+        p.add(Shape::mesh(mesh));
         p.rect_filled(
             r,
             radius,
-            Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if dark { 173 } else { 168 }),
+            Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], alpha),
         );
+        let shine = if dark { 27 } else { 53 };
         p.rect_stroke(
             r,
             radius,
-            Stroke::new(1.3, Color32::from_white_alpha(if dark { 115 } else { 210 })),
+            Stroke::new(1.2, Color32::from_white_alpha(168)),
             StrokeKind::Inside,
         );
-        if !self.tour
-            && self.animate
-            && let Some(pt) = p.ctx().pointer_hover_pos()
-            && r.contains(pt)
-        {
-            let x =
-                pt.x.clamp(r.left() + radius as f32, r.right() - radius as f32);
-            let span = ((r.width() / 2.) - radius as f32).clamp(0., 28.);
-            p.hline(
-                (x - span).max(r.left() + radius as f32)
-                    ..=(x + span).min(r.right() - radius as f32),
-                r.top() + 1.,
-                Stroke::new(2., Color32::from_white_alpha(186)),
-            );
-        }
-        p.hline(
-            r.left() + radius as f32..=r.right() - radius as f32,
-            r.top() + 1.,
-            Stroke::new(1., Color32::from_white_alpha(90)),
+        p.rect_stroke(
+            r.shrink(1.8),
+            radius.saturating_sub(2),
+            Stroke::new(2., Color32::from_white_alpha(shine)),
+            StrokeKind::Inside,
         );
+        let x = light.x.clamp(r.left() + cap, r.right() - cap);
+        let width = r.width() - cap * 2.;
+        if width > 0. {
+            for i in 0..24 {
+                let start = r.left() + cap + width * i as f32 / 24.;
+                let alpha = 55. + 180. * (-((start - x) / 65.).powi(2)).exp();
+                p.hline(
+                    start..=start + width / 24.,
+                    r.top() + 0.8,
+                    Stroke::new(1.5, Color32::from_white_alpha(alpha as u8)),
+                );
+            }
+        }
     }
     pub fn draw(&mut self, app: &mut Panel, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -382,6 +448,18 @@ impl Shell {
         };
         let pointer = ctx.pointer_hover_pos().unwrap_or(Pos2::ZERO);
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
+        if !self.tour
+            && !app.demo
+            && ctx.input(|i| {
+                i.modifiers.ctrl && i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::F12)
+            })
+        {
+            if startup::uninstall().is_ok() {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                app.error = true;
+            }
+        }
         if pressed(Key::Escape) {
             if self.menu || self.player || self.zen {
                 self.menu = false;
@@ -389,6 +467,12 @@ impl Shell {
                 self.player = false
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
+        if pressed(Key::F10) {
+            self.clear = !self.clear;
+            if !self.tour && !app.demo {
+                pref("glass.txt", if self.clear { "clear" } else { "dense" });
             }
         }
         if pressed(Key::F9) {
@@ -459,7 +543,8 @@ impl Shell {
         }
         let button = box_at(24., 20., 56., 56.);
         self.glass(&p, a, button, 18);
-        let head = hit(ui, button, "star");
+        let head =
+            hit(ui, button, "star").on_hover_text(format!("{}   ·   Ctrl + Alt + Space", l.apps));
         let glow = ctx.animate_bool_with_time(head.id, head.hovered() || self.menu, 0.14);
         p.image(
             self.logo.id(),
@@ -518,7 +603,17 @@ impl Shell {
             for (i, label) in ["–", "×"].iter().enumerate() {
                 let r = box_at(w - 102. + i as f32 * 36., 26., 36., 41.);
                 text(&p, r.center(), label, 21., ink);
-                if hit(ui, r, ("frame", i)).clicked() {
+                let response = hit(ui, r, ("frame", i));
+                let response = if i == 1 && app.session.guard.is_some() {
+                    response.on_hover_text(format!(
+                        "{} · Windows\nCtrl + Shift + F12 · {}",
+                        l.close,
+                        ["Отключить автозапуск", "Windows", "Windows", "Windows"][app.language]
+                    ))
+                } else {
+                    response
+                };
+                if response.clicked() {
                     ctx.send_viewport_cmd(if i == 0 {
                         ViewportCommand::Minimized(true)
                     } else {
@@ -529,7 +624,7 @@ impl Shell {
             let song = if self.tour || app.extra.track.is_empty() {
                 l.music.to_owned()
             } else {
-                short_title(&app.extra.track, 19)
+                short_title(&app.extra.track, 16)
             };
             let island = box_at(mid - 122., 22., 244., if self.player { 102. } else { 50. });
             self.glass(&p, a, island, 25);
@@ -941,6 +1036,9 @@ impl Shell {
                 {
                     self.menu = false;
                 }
+            }
+            if app.session.failed {
+                text(&p, pos2(mid, 95.), "Windows   ·   ⚠", 17., ink);
             }
             if app.error {
                 text(&p, pos2(mid, h - 119.), l.error, 15., ink)
