@@ -294,14 +294,7 @@ impl Shell {
         let size = self.bg.size_vec2();
         let scaled = size * (a.width() / size.x).max(a.height() / size.y);
         let uv = |pt: Pos2| pos2(0.5, 0.5) + (pt - a.center()) / scaled;
-        let tint = match self.current {
-            1 | 4 => [255, 235, 221],
-            2 | 5 => [11, 23, 58],
-            6 => [3, 28, 37],
-            7 => [34, 10, 30],
-            3 => [233, 250, 255],
-            _ => [232, 255, 249],
-        };
+        let tint = glass_tint(self.current);
         let alpha = if self.clear {
             if dark { 74 } else { 88 }
         } else if dark {
@@ -563,6 +556,9 @@ impl Shell {
         }
         let mut open = None;
         let mut visible = Vec::new();
+        if let Some(bar) = &app.session.shelf {
+            bar.set_zen(self.zen);
+        }
         if !self.zen {
             for i in 0..self.desk.len().min(((h - 190.) / 94.).max(0.) as usize) {
                 let e = self.desk[i].clone();
@@ -760,47 +756,60 @@ impl Shell {
             }
 
             let count = base.len().min(9).min(((w - 514.) / 64.).max(1.) as usize);
-            let hide = ctx.animate_bool_with_time(
-                ui.id().with("hide"),
-                self.autohide && !self.menu && pointer.y < h - 117.,
-                0.24,
-            );
-            let dock = box_at(
-                mid - (count as f32 * 64. + 82.) / 2.,
-                h - 103. + hide * 99.,
-                count as f32 * 64. + 82.,
-                80.,
-            );
-            self.glass(&p, a, dock, 36);
-            for (i, e) in base.iter().take(count).enumerate() {
-                let r = box_at(
-                    dock.left() + 10. + i as f32 * 64.,
-                    dock.top() + 10.,
-                    60.,
-                    60.,
+            let change_workspace = if let Some(bar) = &app.session.shelf {
+                bar.update(crate::shelf::Config {
+                    pins: base[..count].to_vec(),
+                    theme: k,
+                    clear: self.clear,
+                    hide: self.autohide,
+                    menu: self.menu,
+                    workspace: self.workspace,
+                });
+                bar.workspace_requested()
+            } else {
+                let hide = ctx.animate_bool_with_time(
+                    ui.id().with("hide"),
+                    self.autohide && !self.menu && pointer.y < h - 117.,
+                    0.24,
                 );
-                let b = hit(ui, r, ("quick", i));
-                let over = !self.tour && b.hovered();
-                let amt = if self.tour {
-                    (1. - ((t % 4. - 0.11 * i as f32) / 0.22).abs()).max(0.)
-                } else {
-                    ctx.animate_bool_with_time(b.id, over, 0.15)
-                };
-                let ir = r.shrink(9. - amt * 7.).translate(vec2(0., -amt * 10.));
-                self.icon(&p, e, ir);
-                if b.on_hover_text(&e.title).clicked() {
-                    open = Some(e.target.clone())
+                let dock = box_at(
+                    mid - (count as f32 * 64. + 82.) / 2.,
+                    h - 103. + hide * 99.,
+                    count as f32 * 64. + 82.,
+                    80.,
+                );
+                self.glass(&p, a, dock, 36);
+                for (i, e) in base.iter().take(count).enumerate() {
+                    let r = box_at(
+                        dock.left() + 10. + i as f32 * 64.,
+                        dock.top() + 10.,
+                        60.,
+                        60.,
+                    );
+                    let b = hit(ui, r, ("quick", i));
+                    let over = !self.tour && b.hovered();
+                    let amt = if self.tour {
+                        (1. - ((t % 4. - 0.11 * i as f32) / 0.22).abs()).max(0.)
+                    } else {
+                        ctx.animate_bool_with_time(b.id, over, 0.15)
+                    };
+                    let ir = r.shrink(9. - amt * 7.).translate(vec2(0., -amt * 10.));
+                    self.icon(&p, e, ir);
+                    if b.on_hover_text(&e.title).clicked() {
+                        open = Some(e.target.clone())
+                    }
                 }
-            }
-            let ws = box_at(dock.right() - 69., dock.top() + 10., 58., 60.);
-            text(
-                &p,
-                ws.center(),
-                &format!("{:02}", self.workspace + 1),
-                19.,
-                ink,
-            );
-            if hit(ui, ws, "workspace").clicked() {
+                let ws = box_at(dock.right() - 69., dock.top() + 10., 58., 60.);
+                text(
+                    &p,
+                    ws.center(),
+                    &format!("{:02}", self.workspace + 1),
+                    19.,
+                    ink,
+                );
+                hit(ui, ws, "workspace").clicked()
+            };
+            if change_workspace {
                 if !self.tour && !app.demo {
                     pref(&theme_file(self.workspace), &self.choice.to_string());
                 }
@@ -1058,6 +1067,17 @@ impl Shell {
             .retain(|id, _| visible.contains(id) && self.menu && self.win && !self.zen);
     }
 }
+pub fn glass_tint(theme: usize) -> [u8; 3] {
+    match theme {
+        1 | 4 => [255, 235, 221],
+        2 | 5 => [11, 23, 58],
+        6 => [3, 28, 37],
+        7 => [34, 10, 30],
+        3 => [233, 250, 255],
+        _ => [232, 255, 249],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,12 +12,12 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Target {
     Window(isize),
     Shortcut(PathBuf),
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     pub title: String,
     pub target: Target,

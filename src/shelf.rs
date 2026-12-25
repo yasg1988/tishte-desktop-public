@@ -1,14 +1,21 @@
-//! Independent, non-activating edge switcher. No window contents leave this process.
-use crate::desktop::{self, Entry, Target};
+//! One non-activating dock for the desktop and foreground applications.
+mod items;
+mod paint;
+mod peek;
+use crate::{
+    desktop::{self, Entry, Target},
+    native,
+};
+use items::Item;
 use std::{
     ptr::null_mut,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -20,207 +27,54 @@ use windows_sys::{
     core::w,
 };
 
+#[derive(Default, Clone, PartialEq)]
+pub struct Config {
+    pub pins: Vec<Entry>,
+    pub workspace: usize,
+    pub clear: bool,
+    pub theme: usize,
+    pub hide: bool,
+    pub menu: bool,
+}
+#[derive(Default)]
+struct Shared {
+    start: AtomicBool,
+    workspace: AtomicBool,
+    zen: AtomicBool,
+    config: Mutex<Config>,
+}
 pub struct Shelf {
     hwnd: isize,
-    request: Arc<AtomicBool>,
+    shared: Arc<Shared>,
 }
 impl Shelf {
     pub fn new(root: isize, ctx: eframe::egui::Context) -> Option<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let request = Arc::new(AtomicBool::new(false));
-        let trigger = request.clone();
+        let shared = Arc::new(Shared::default());
+        let state = shared.clone();
         thread::Builder::new()
             .name("Tishte shelf".into())
-            .spawn(move || {
-                // The popup and its message loop both belong to this thread.
-                unsafe {
-                    let instance = GetModuleHandleW(null_mut());
-                    let class = w!("Tishte.Desktop.Switcher.v1");
-                    let wc = WNDCLASSW {
-                        lpfnWndProc: Some(DefWindowProcW),
-                        hInstance: instance,
-                        lpszClassName: class,
-                        hCursor: LoadCursorW(null_mut(), IDC_HAND),
-                        ..Default::default()
-                    };
-                    RegisterClassW(&wc);
-                    let bar = CreateWindowExW(
-                        WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-                        class,
-                        w!("Тиште · Панель"),
-                        WS_POPUP,
-                        0,
-                        0,
-                        1,
-                        1,
-                        null_mut(),
-                        null_mut(),
-                        instance,
-                        null_mut(),
-                    );
-                    if bar.is_null() {
-                        return;
-                    }
-                    if SetLayeredWindowAttributes(bar, 0, 234, LWA_ALPHA) == 0
-                        || SetTimer(bar, 1, 160, None) == 0
-                        || tx.send(bar as isize).is_err()
-                    {
-                        DestroyWindow(bar);
-                        return;
-                    }
-                    let mut msg = MSG::default();
-                    let mut entries = Vec::new();
-                    let mut width = 0;
-                    let mut unit = 48;
-                    let mut ticks = 0u32;
-                    let root = root as HWND;
-                    let mut hover = -1;
-                    let mut expanded = false;
-                    let logo = LoadImageW(
-                        instance,
-                        std::ptr::without_provenance(1),
-                        IMAGE_ICON,
-                        32,
-                        32,
-                        LR_SHARED,
-                    );
-                    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                        if msg.hwnd == bar {
-                            match msg.message {
-                                WM_CLOSE => break,
-                                WM_TIMER => {
-                                    if IsWindow(root) == 0 {
-                                        break;
-                                    }
-                                    let fg = GetForegroundWindow();
-                                    let sw = GetSystemMetrics(SM_CXSCREEN);
-                                    let sh = GetSystemMetrics(SM_CYSCREEN);
-                                    let mut pos = POINT::default();
-                                    GetCursorPos(&mut pos);
-                                    let mut bounds = RECT::default();
-                                    GetWindowRect(bar, &mut bounds);
-                                    let over = pos.x >= bounds.left
-                                        && pos.x < bounds.right
-                                        && pos.y >= bounds.top
-                                        && pos.y < bounds.bottom;
-                                    let mut fg_rect = RECT::default();
-                                    GetWindowRect(fg, &mut fg_rect);
-                                    let full = fg_rect.left <= 0
-                                        && fg_rect.top <= 0
-                                        && fg_rect.right >= sw
-                                        && fg_rect.bottom >= sh
-                                        && IsZoomed(fg) == 0;
-                                    let reveal = pos.y >= sh - 7
-                                        && pos.y < sh
-                                        && pos.x > sw / 2 - 300
-                                        && pos.x < sw / 2 + 300;
-                                    if fg == root || fg.is_null() || (!reveal && !over && full) {
-                                        if IsWindowVisible(bar) != 0 {
-                                            ShowWindow(bar, SW_HIDE);
-                                        }
-                                        continue;
-                                    }
-                                    let dpi = GetDpiForWindow(root).max(96) as i32;
-                                    unit = (dpi * 48 / 96).min(sw / 5).max(24);
-                                    if ticks.is_multiple_of(5) || width == 0 {
-                                        entries = desktop::windows();
-                                        entries.truncate(((sw / unit - 4).max(1) as usize).min(14));
-                                    }
-                                    ticks = ticks.wrapping_add(1);
-                                    let wanted = (entries.len() as i32 + 3) * unit;
-                                    let x = (sw - wanted) / 2;
-                                    let visible = over || reveal;
-                                    let y = if visible {
-                                        sh - unit - 6
-                                    } else {
-                                        sh - unit.min(14)
-                                    };
-                                    if width != wanted
-                                        || bounds.top != y
-                                        || bounds.left != x
-                                        || IsWindowVisible(bar) == 0
-                                    {
-                                        width = wanted;
-                                        SetWindowRgn(
-                                            bar,
-                                            CreateRoundRectRgn(
-                                                0,
-                                                0,
-                                                width + 1,
-                                                unit + 1,
-                                                unit,
-                                                unit,
-                                            ),
-                                            1,
-                                        );
-                                        SetWindowPos(
-                                            bar,
-                                            HWND_TOPMOST,
-                                            x,
-                                            y,
-                                            width,
-                                            unit,
-                                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                                        );
-                                    }
-                                    let next = if over { (pos.x - x) / unit } else { -1 };
-                                    if hover != next
-                                        || ticks.is_multiple_of(5)
-                                        || expanded != visible
-                                    {
-                                        expanded = visible;
-                                        hover = next;
-                                        InvalidateRect(bar, null_mut(), 0);
-                                    }
-                                    continue;
-                                }
-                                WM_LBUTTONUP => {
-                                    if !expanded {
-                                        continue;
-                                    }
-                                    let i = (msg.lParam as u16 as i32) / unit;
-                                    if i == 0 {
-                                        trigger.store(true, Ordering::Release);
-                                        if IsIconic(root) != 0 {
-                                            ShowWindowAsync(root, SW_RESTORE);
-                                        }
-                                        SetForegroundWindow(root);
-                                        ctx.request_repaint();
-                                    } else if let Some(e) = entries.get(i as usize - 1) {
-                                        desktop::open(&e.target);
-                                    } else if i == entries.len() as i32 + 1 {
-                                        desktop::notifications();
-                                    } else {
-                                        PostMessageW(root, WM_CLOSE, 0, 0);
-                                    }
-                                    continue;
-                                }
-                                WM_PAINT => {
-                                    paint(
-                                        bar,
-                                        unit,
-                                        width,
-                                        hover,
-                                        logo,
-                                        if expanded { &entries } else { &[] },
-                                    );
-                                    continue;
-                                }
-                                _ => {}
-                            }
-                        }
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                    DestroyWindow(bar);
-                }
-            })
+            .spawn(move || run(root as HWND, ctx, state, tx))
             .ok()?;
-        let hwnd = rx.recv_timeout(Duration::from_secs(3)).ok()?;
-        Some(Self { hwnd, request })
+        Some(Self {
+            hwnd: rx.recv_timeout(Duration::from_secs(3)).ok()?,
+            shared,
+        })
+    }
+    pub fn update(&self, c: Config) {
+        let mut last = self.shared.config.lock().unwrap();
+        if *last != c {
+            *last = c
+        }
+    }
+    pub fn set_zen(&self, v: bool) {
+        self.shared.zen.store(v, Ordering::Release)
     }
     pub fn requested(&self) -> bool {
-        self.request.swap(false, Ordering::AcqRel)
+        self.shared.start.swap(false, Ordering::AcqRel)
+    }
+    pub fn workspace_requested(&self) -> bool {
+        self.shared.workspace.swap(false, Ordering::AcqRel)
     }
     pub fn alive(&self) -> bool {
         unsafe { IsWindow(self.hwnd as HWND) != 0 }
@@ -233,114 +87,314 @@ impl Drop for Shelf {
         }
     }
 }
-fn paint(bar: HWND, unit: i32, width: i32, hover: i32, logo: HICON, entries: &[Entry]) {
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Layout {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    unit: i32,
+}
+impl Layout {
+    fn new(sw: i32, sh: i32, dpi: i32, count: i32, expanded: bool) -> Self {
+        let scale = dpi.max(96).min((sw / 13).max(48));
+        let available = if sw >= 1000 { sw - 440 } else { sw - 24 };
+        let unit = (scale * 2 / 3).min(available / (count + 4)).max(1);
+        let height = unit * 5 / 4;
+        let width = if expanded {
+            (count + 4) * unit
+        } else {
+            unit * 3
+        };
+        Self {
+            x: (sw - width) / 2,
+            y: if expanded {
+                sh - height - unit / 3
+            } else {
+                sh - 10
+            },
+            width,
+            height,
+            unit,
+        }
+    }
+    fn hit(self, x: i32, y: i32) -> i32 {
+        if x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height {
+            (x - self.x) / self.unit
+        } else {
+            -1
+        }
+    }
+}
+
+fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::SyncSender<isize>) {
     unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let dc = BeginPaint(bar, &mut ps);
-        let bg = CreateSolidBrush(0x00382a1d);
-        let selected = CreateSolidBrush(0x00846433);
-        let rect = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: unit,
-        };
-        FillRect(dc, &rect, bg);
-        let line = RECT {
-            left: width / 2 - 25,
-            top: 4,
-            right: width / 2 + 25,
-            bottom: 7,
-        };
-        FillRect(dc, &line, GetSysColorBrush(COLOR_HIGHLIGHTTEXT));
-        let font = CreateFontW(
-            -unit / 2,
-            0,
-            0,
-            0,
-            500,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            w!("Segoe UI"),
-        );
-        let old = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT as i32);
-        SetTextColor(dc, 0x00fff7ef);
-        for i in 0..entries.len() as i32 + 3 {
-            let x = i * unit;
-            let mut cell = RECT {
-                left: x,
-                top: 0,
-                right: x + unit,
-                bottom: unit,
+        let instance = GetModuleHandleW(null_mut());
+        let class = w!("Tishte.Desktop.Switcher.v1");
+        let create = |name, title, style| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: instance,
+                lpszClassName: name,
+                hCursor: LoadCursorW(null_mut(), IDC_HAND),
+                ..Default::default()
             };
-            if i == hover {
-                FillRect(dc, &cell, selected);
-            }
-            let mut icon = null_mut();
-            let mut letter = '×';
-            if i == 0 {
-                icon = logo;
-                letter = '✦'
-            } else if let Some(Entry {
+            RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | style,
+                name,
                 title,
-                target: Target::Window(id),
-            }) = entries.get(i as usize - 1)
-            {
-                let hwnd = *id as HWND;
-                icon = GetClassLongPtrW(hwnd, GCLP_HICON) as HICON;
-                if icon.is_null() {
-                    let mut result = 0;
-                    SendMessageTimeoutW(
-                        hwnd,
-                        WM_GETICON,
-                        ICON_BIG as usize,
-                        0,
-                        SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                        35,
-                        &mut result,
-                    );
-                    icon = result as HICON;
-                }
-                letter = title.chars().next().unwrap_or('•');
-                if hwnd == GetForegroundWindow() {
-                    let line = RECT {
-                        left: x + unit / 3,
-                        right: x + unit * 2 / 3,
-                        top: unit - 5,
-                        bottom: unit - 2,
-                    };
-                    FillRect(dc, &line, GetSysColorBrush(COLOR_HIGHLIGHTTEXT));
-                }
-            } else if i == entries.len() as i32 + 1 {
-                letter = '◉';
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                instance,
+                null_mut(),
+            )
+        };
+        let bar = create(class, w!("Тиште · Панель"), WS_EX_LAYERED);
+        let mut peek =
+            peek::Peek::new(create(w!("Tishte.Desktop.Peek"), w!("Тиште · Просмотр"), 0));
+        if bar.is_null()
+            || peek.hwnd.is_null()
+            || SetTimer(bar, 1, 40, None) == 0
+            || tx.send(bar as isize).is_err()
+        {
+            DestroyWindow(bar);
+            DestroyWindow(peek.hwnd);
+            return;
+        }
+
+        let logo = LoadImageW(
+            instance,
+            std::ptr::without_provenance(1),
+            IMAGE_ICON,
+            48,
+            48,
+            LR_SHARED,
+        );
+        let mut msg = MSG::default();
+        let mut items: Vec<Item> = vec![];
+        let mut layout = Layout::default();
+        let mut config = Config::default();
+        let mut hover = -1;
+        let mut since = Instant::now();
+        let mut last = None;
+        let mut expanded = false;
+        let mut foreground = null_mut();
+        let mut clicked = None;
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.hwnd == bar && msg.message == WM_CLOSE {
+                break;
             }
-            let side = unit * 2 / 3;
-            let pad = (unit - side) / 2;
-            if icon.is_null()
-                || DrawIconEx(dc, x + pad, pad, icon, side, side, 0, null_mut(), DI_NORMAL) == 0
-            {
-                let mut utf16 = [0; 2];
-                let buf = letter.encode_utf16(&mut utf16);
-                DrawTextW(
-                    dc,
-                    buf.as_ptr(),
-                    buf.len() as i32,
-                    &mut cell,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
+            if msg.hwnd == bar && msg.message == WM_TIMER {
+                if IsWindow(root) == 0 {
+                    break;
+                }
+                let fg = GetForegroundWindow();
+                let desktop = fg == root;
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                let sh = GetSystemMetrics(SM_CYSCREEN);
+                let mut pos = POINT::default();
+                GetCursorPos(&mut pos);
+                let mut rect = RECT::default();
+                GetWindowRect(fg, &mut rect);
+                let full = !desktop
+                    && rect.left <= 0
+                    && rect.top <= 0
+                    && rect.right >= sw
+                    && rect.bottom >= sh
+                    && IsZoomed(fg) == 0;
+                let reveal = pos.y >= sh - 8 && pos.y < sh && (pos.x - sw / 2).abs() < 300;
+                let on_card = peek.index >= 0
+                    && pos.x >= peek.rect.left
+                    && pos.x < peek.rect.right
+                    && pos.y >= peek.rect.top
+                    && pos.y < layout.y;
+                let over = IsWindowVisible(bar) != 0
+                    && pos.x >= layout.x
+                    && pos.x < layout.x + layout.width
+                    && pos.y >= layout.y
+                    && pos.y < sh;
+                if fg.is_null()
+                    || (desktop && state.zen.load(Ordering::Acquire))
+                    || (full && !reveal && !over && !on_card)
+                {
+                    peek.hide();
+                    hover = -1;
+                    if IsWindowVisible(bar) != 0 {
+                        ShowWindow(bar, SW_HIDE);
+                    }
+                    continue;
+                }
+                let mut dirty = foreground != fg;
+                foreground = fg;
+                let mut refresh =
+                    last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(800));
+                {
+                    let next = state.config.lock().unwrap();
+                    if *next != config {
+                        refresh |= next.pins != config.pins;
+                        config = next.clone();
+                        dirty = true;
+                    }
+                }
+                if refresh {
+                    let old = items.get((hover - 1) as usize).map(|v| v.entry.clone());
+                    items::refresh(&mut items, &config.pins);
+                    if old.as_ref() != items.get((hover - 1) as usize).map(|v| &v.entry) {
+                        peek.hide();
+                        hover = -1;
+                    }
+                    dirty = true;
+                    last = Some(Instant::now());
+                }
+                expanded = (desktop && (!config.hide || config.menu)) || over || reveal || on_card;
+                let limit =
+                    ((if sw >= 1000 { sw - 440 } else { sw - 24 }) / 40 - 4).max(1) as usize;
+                let count = items.len().min(limit) as i32;
+                let next = Layout::new(sw, sh, GetDpiForWindow(root) as i32, count, expanded);
+                if layout != next || IsWindowVisible(bar) == 0 {
+                    peek.hide();
+                    hover = -1;
+                    layout = next;
+                    let Layout {
+                        x,
+                        y,
+                        width,
+                        height,
+                        ..
+                    } = layout;
+                    SetWindowPos(
+                        bar,
+                        HWND_TOPMOST,
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    dirty = true;
+                }
+                let i = if !expanded {
+                    -1
+                } else if on_card {
+                    peek.index
+                } else {
+                    layout.hit(pos.x, pos.y)
+                };
+                if i != hover {
+                    clicked = None;
+                    peek.hide();
+                    hover = i;
+                    since = Instant::now();
+                    dirty = true;
+                }
+                if expanded
+                    && clicked != Some(hover)
+                    && peek.index < 0
+                    && hover > 0
+                    && hover <= count
+                    && since.elapsed() >= Duration::from_millis(275)
+                {
+                    peek.show(layout, hover, &items[(hover - 1) as usize], sw);
+                }
+                if dirty
+                    && !(paint::Face {
+                        layout,
+                        hover,
+                        items: &items[..count as usize],
+                        logo,
+                        config: &config,
+                        expanded,
+                    })
+                    .paint(bar)
+                {
+                    break;
+                }
+                continue;
+            }
+            if msg.message == WM_LBUTTONUP && (msg.hwnd == bar || msg.hwnd == peek.hwnd) {
+                if !expanded {
+                    continue;
+                }
+                let i = if msg.hwnd == bar {
+                    layout.hit(
+                        layout.x + msg.lParam as i16 as i32,
+                        layout.y + (msg.lParam >> 16) as i16 as i32,
+                    )
+                } else {
+                    peek.index
+                };
+                peek.hide();
+                since = Instant::now();
+                clicked = Some(i);
+                let count = layout.width / layout.unit - 4;
+                if i == 0 || i == count + 1 {
+                    if i == 0 {
+                        state.start.store(true, Ordering::Release)
+                    } else {
+                        state.workspace.store(true, Ordering::Release)
+                    }
+                    if IsIconic(root) != 0 {
+                        ShowWindowAsync(root, SW_RESTORE);
+                    }
+                    SetForegroundWindow(root);
+                    ctx.request_repaint();
+                } else if i == count + 2 {
+                    desktop::notifications()
+                } else if i == count + 3 {
+                    PostMessageW(root, WM_CLOSE, 0, 0);
+                } else if i > 0 && i <= count {
+                    desktop::open(&items[(i - 1) as usize].entry.target);
+                }
+                continue;
+            }
+            if msg.message == WM_PAINT && msg.hwnd == peek.hwnd {
+                peek.paint(layout.unit);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        peek.hide();
+        DestroyWindow(peek.hwnd);
+        DestroyWindow(bar);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shelf_geometry() {
+        for (sw, sh, dpi) in [
+            (1280, 720, 96),
+            (1920, 1080, 96),
+            (2560, 1440, 144),
+            (3840, 2160, 192),
+        ] {
+            for count in [1, 9, 15, 25] {
+                let l = Layout::new(sw, sh, dpi, count, true);
+                assert!(l.x >= 220 && l.y + l.height < sh);
+                assert_eq!(l.hit(l.x - 1, l.y), -1);
+                assert_eq!(l.hit(l.x + l.width, l.y), -1);
+                assert_eq!(l.hit(l.x, l.y + l.height), -1);
+                for i in 0..count + 4 {
+                    assert_eq!(l.hit(l.x + i * l.unit + l.unit / 2, l.y + l.height / 2), i);
+                }
             }
         }
-        SelectObject(dc, old);
-        DeleteObject(font);
-        DeleteObject(bg);
-        DeleteObject(selected);
-        EndPaint(bar, &ps);
+    }
+    #[test]
+    fn minimized_handle() {
+        let l = Layout::new(1920, 1080, 96, 14, false);
+        assert_eq!(l.width, 192);
+        assert_eq!(l.hit(960, 1069), -1);
+        assert!(l.hit(960, 1079) >= 0);
     }
 }

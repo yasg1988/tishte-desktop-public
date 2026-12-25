@@ -39,7 +39,7 @@ pub fn shortcuts() -> Vec<Entry> {
     }
     items
 }
-pub fn icon(path: &Path) -> Option<ColorImage> {
+pub fn shell_icon(path: &Path) -> Option<HICON> {
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // Shell owns the shortcut resolution. The returned HICON belongs to us.
     unsafe {
@@ -58,6 +58,12 @@ pub fn icon(path: &Path) -> Option<ColorImage> {
         if h.is_null() {
             return None;
         }
+        Some(h)
+    }
+}
+pub fn icon(path: &Path) -> Option<ColorImage> {
+    let h = shell_icon(path)?;
+    unsafe {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             DestroyIcon(h);
