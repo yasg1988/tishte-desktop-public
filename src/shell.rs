@@ -35,16 +35,6 @@ pub fn fonts(f: &mut FontDefinitions) {
         );
     }
 }
-const NAMES: [&str; 8] = [
-    "Яльчик",
-    "Аламнер",
-    "Йошкар-Ола",
-    "Яльчик",
-    "Аламнер",
-    "Йошкар-Ола",
-    "Яльчик",
-    "Йошкар-Ола",
-];
 const APPS: [&str; 12] = [
     "File Explorer",
     "Google Chrome",
@@ -68,16 +58,35 @@ macro_rules! theme {
     };
 }
 type Images = (&'static [u8], &'static [u8]);
-const THEMES: [Images; 8] = [
-    theme!(0),
-    theme!(1),
-    theme!(2),
-    theme!(3),
-    theme!(4),
-    theme!(5),
-    theme!(6),
-    theme!(7),
-];
+include!("gallery.rs");
+const AUTO: usize = THEMES.len();
+fn saved(choice: usize) -> String {
+    if choice == AUTO {
+        "8".into()
+    } else if choice >= 8 {
+        format!("photo-{choice}")
+    } else {
+        choice.to_string()
+    }
+}
+fn restore(s: &str, default: usize) -> usize {
+    let s = s.trim();
+    if let Some(num) = s.strip_prefix("photo-") {
+        num.parse::<usize>()
+            .ok()
+            .filter(|n| *n < AUTO)
+            .unwrap_or(default)
+    } else {
+        match s.parse::<usize>() {
+            Ok(8) => AUTO,
+            Ok(i) if i < 8 => i,
+            _ => default,
+        }
+    }
+}
+fn cycle(choice: usize, back: bool) -> usize {
+    (choice + if back { AUTO } else { 1 }) % (AUTO + 1)
+}
 fn load(ctx: &Context, data: &[u8]) -> TextureHandle {
     let im = image::load_from_memory(data).unwrap().to_rgba8();
     ctx.load_texture(
@@ -86,22 +95,20 @@ fn load(ctx: &Context, data: &[u8]) -> TextureHandle {
         TextureOptions::LINEAR,
     )
 }
-fn auto(month: u16, hour: u16) -> usize {
-    if matches!(month, 12 | 1 | 2) {
-        match hour {
-            6..=12 => 3,
-            13..=16 => 4,
-            17..=19 => 5,
-            _ if month == 12 || month == 1 => 6,
-            _ => 5,
-        }
-    } else {
-        match hour {
-            6..=15 => 0,
-            16..=19 => 1,
-            _ => 2,
-        }
+fn daily(month: u16, hour: u16, day: u16) -> usize {
+    if day == 0 {
+        return 0;
     }
+    let pool: &[usize] = match (month, hour) {
+        (12 | 1 | 2, 6..=16) => &[3, 4, 17, 22, 28, 36, 40, 45],
+        (12 | 1 | 2, _) => &[5, 6, 7],
+        (_, 0..=5 | 21..=23) => &[2, 11, 29, 33, 47],
+        (_, 17..=20) => &[1, 8, 23, 27, 30, 39, 43, 46],
+        (3..=5, _) => &[13, 20, 24, 35, 41, 42, 44, 46],
+        (9..=11, _) => &[9, 14, 23, 25, 31, 38, 49],
+        _ => &[0, 10, 12, 15, 16, 18, 19, 21, 26, 32, 34, 37, 48],
+    };
+    pool[(day as usize - 1) % pool.len()]
 }
 fn text(p: &Painter, pt: Pos2, s: &str, sz: f32, col: Color32) {
     let family = if s == "Тиште" {
@@ -161,6 +168,8 @@ pub struct Shell {
     only_pins: bool,
     previews: HashMap<isize, native::Preview>,
     choice: usize,
+    gallery: Option<usize>,
+    thumbs: HashMap<usize, TextureHandle>,
     current: usize,
     bg: TextureHandle,
     blur: TextureHandle,
@@ -223,7 +232,7 @@ impl Film {
             self.frame += 1;
             self.pending = false;
         }
-        if self.frame >= 8 * 80 {
+        if self.frame >= AUTO * 80 {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if !self.pending {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
@@ -250,7 +259,9 @@ impl Shell {
             autohide: !tour && read("hide.txt") == "1",
             only_pins: false,
             previews: HashMap::new(),
-            choice: read("theme.txt").parse::<usize>().unwrap_or(8).min(8),
+            choice: restore(&read("theme.txt"), AUTO),
+            gallery: None,
+            thumbs: HashMap::new(),
             current: 0,
             bg: load(ctx, THEMES[0].0),
             blur: load(ctx, THEMES[0].1),
@@ -290,7 +301,7 @@ impl Shell {
         )
     }
     fn glass(&self, p: &Painter, a: Rect, r: Rect, radius: u8) {
-        let dark = matches!(self.current, 2 | 5 | 6 | 7);
+        let dark = matches!(PALETTE[self.current], 2 | 5 | 6 | 7);
         let size = self.bg.size_vec2();
         let scaled = size * (a.width() / size.x).max(a.height() / size.y);
         let uv = |pt: Pos2| pos2(0.5, 0.5) + (pt - a.center()) / scaled;
@@ -414,12 +425,12 @@ impl Shell {
             |f| f.frame as f32 / 20.,
         );
         if self.tour {
-            self.choice = (t / 4.) as usize % 8;
+            self.choice = (t / 4.) as usize % AUTO;
             self.menu = (1.05..3.25).contains(&(t % 4.));
             self.player = t % 4. > 3.3;
         }
-        let k = if self.choice == 8 {
-            auto(now.wMonth, now.wHour)
+        let k = if self.choice == AUTO {
+            daily(now.wMonth, now.wHour, now.wDay)
         } else {
             self.choice
         };
@@ -428,7 +439,7 @@ impl Shell {
             self.bg = load(&ctx, THEMES[k].0);
             self.blur = load(&ctx, THEMES[k].1)
         }
-        let dark = matches!(k, 2 | 5 | 6 | 7);
+        let dark = matches!(PALETTE[k], 2 | 5 | 6 | 7);
         let ink = if dark {
             Color32::WHITE
         } else {
@@ -453,7 +464,9 @@ impl Shell {
                 app.error = true;
             }
         }
-        if pressed(Key::Escape) {
+        if pressed(Key::Escape) && self.gallery.is_some() {
+            self.gallery = None;
+        } else if pressed(Key::Escape) {
             if self.menu || self.player || self.zen {
                 self.menu = false;
                 self.zen = false;
@@ -485,9 +498,9 @@ impl Shell {
             }
         }
         if pressed(Key::F6) {
-            self.choice = (self.choice + 1) % 9;
+            self.choice = cycle(self.choice, ctx.input(|i| i.modifiers.shift));
             if !self.tour && !app.demo {
-                pref(&theme_file(self.workspace), &self.choice.to_string())
+                pref(&theme_file(self.workspace), &saved(self.choice))
             }
         }
         let size = self.bg.size_vec2();
@@ -498,7 +511,7 @@ impl Shell {
             if ctx.input(|i| i.focused) || self.tour {
                 ctx.request_repaint_after(Duration::from_millis(42));
             }
-            if k >= 3 {
+            if SNOW[k] {
                 for i in 0..96 {
                     let n = i as f32;
                     let x = (n * 137.31 + 13. * (n + t * 0.62).sin()).rem_euclid(w.max(1.));
@@ -509,7 +522,7 @@ impl Shell {
                         Color32::from_white_alpha(165),
                     );
                 }
-            } else if k != 1 {
+            } else if k < 3 && k != 1 {
                 for i in 0..54 {
                     let n = i as f32;
                     let x = (n * 177.48) % w;
@@ -811,30 +824,46 @@ impl Shell {
             };
             if change_workspace {
                 if !self.tour && !app.demo {
-                    pref(&theme_file(self.workspace), &self.choice.to_string());
+                    pref(&theme_file(self.workspace), &saved(self.choice));
                 }
                 self.workspace = (self.workspace + 1) % 4;
-                self.choice = read(&theme_file(self.workspace))
-                    .parse::<usize>()
-                    .unwrap_or([0, 2, 1, 6][self.workspace])
-                    .min(8);
+                self.choice = restore(
+                    &read(&theme_file(self.workspace)),
+                    [0, 2, 1, 6][self.workspace],
+                );
             }
             let theme = box_at(23., h - 87., 182., 50.);
             self.glass(&p, a, theme, 24);
             let title = format!(
                 "{}  {}   ›",
-                if self.choice == 8 {
+                if self.choice == AUTO {
                     "◷".to_string()
                 } else {
                     format!("{:02}", k + 1)
                 },
                 NAMES[k]
             );
-            text(&p, theme.center(), &title, 15., ink);
-            if hit(ui, theme, "theme").clicked() {
-                self.choice = (self.choice + 1) % 9;
+            text(
+                &p,
+                theme.center(),
+                &title,
+                if title.chars().count() > 20 { 12. } else { 15. },
+                ink,
+            );
+            let chooser =
+                hit(ui, theme, "theme").on_hover_text("F4  ·  50    /    Shift + F6    /    F6");
+            if chooser.secondary_clicked() || pressed(Key::F4) {
+                self.gallery = if self.gallery.is_some() {
+                    None
+                } else {
+                    Some(k / 10)
+                };
+                self.menu = false;
+            }
+            if chooser.clicked() {
+                self.choice = cycle(self.choice, ctx.input(|i| i.modifiers.shift));
                 if !self.tour && !app.demo {
-                    pref(&theme_file(self.workspace), &self.choice.to_string())
+                    pref(&theme_file(self.workspace), &saved(self.choice))
                 }
             }
             let zen = box_at(w - 82., h - 88., 57., 53.);
@@ -1046,6 +1075,110 @@ impl Shell {
                     self.menu = false;
                 }
             }
+            if self.menu {
+                self.gallery = None;
+            }
+            if let Some(mut page) = self.gallery {
+                let mut picked = None;
+                eframe::egui::Window::new("Марий Эл   /   50")
+                    .id(Id::new("theme-picker"))
+                    .title_bar(false)
+                    .frame(
+                        Frame::new()
+                            .inner_margin(22)
+                            .corner_radius(26)
+                            .fill(Color32::from_rgba_unmultiplied(13, 26, 44, 227))
+                            .stroke(Stroke::new(1., Color32::from_white_alpha(118))),
+                    )
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .resizable(false)
+                    .collapsible(false)
+                    .show(&ctx, |ui| {
+                        *ui.visuals_mut() = Visuals::dark();
+                        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                        ui.spacing_mut().button_padding = vec2(14., 5.);
+                        ui.spacing_mut().interact_size.y = 32.;
+                        ui.spacing_mut().item_spacing = vec2(9., 10.);
+                        let width = ((w - 110.) / 5.).clamp(76., 195.);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Марий Эл   /   50")
+                                    .family(FontFamily::Name("serif".into()))
+                                    .size(24.),
+                            );
+                            ui.add_space(20.);
+                            if ui.button(RichText::new("‹").size(21.)).clicked() {
+                                page = (page + 4) % 5
+                            }
+                            ui.label(format!("{} / 5", page + 1));
+                            if ui.button(RichText::new("›").size(21.)).clicked() {
+                                page = (page + 1) % 5
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.choice == AUTO,
+                                    if app.language == 0 {
+                                        "◷  Авто"
+                                    } else {
+                                        "◷  AUTO"
+                                    },
+                                )
+                                .clicked()
+                            {
+                                picked = Some(AUTO);
+                            }
+                            ui.add_space((width * 5. - 455.).max(0.));
+                            if ui.button("×  Esc").clicked() {
+                                self.gallery = None;
+                            }
+                        });
+                        for row in 0..2 {
+                            ui.horizontal(|ui| {
+                                for col in 0..5 {
+                                    let i = page * 10 + row * 5 + col;
+                                    let tex = self
+                                        .thumbs
+                                        .entry(i)
+                                        .or_insert_with(|| load(&ctx, THUMBS[i]));
+                                    let (r, res) = ui.allocate_exact_size(
+                                        vec2(width, width * 0.5625 + 27.),
+                                        Sense::click(),
+                                    );
+                                    let img =
+                                        Rect::from_min_size(r.min, vec2(width, width * 0.5625));
+                                    ui.painter().image(tex.id(), img, uv(), Color32::WHITE);
+                                    if res.hovered() || self.choice == i {
+                                        ui.painter().rect_stroke(
+                                            img,
+                                            3,
+                                            Stroke::new(2., MINT),
+                                            StrokeKind::Inside,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        pos2(r.center().x, r.bottom() - 14.),
+                                        Align2::CENTER_CENTER,
+                                        format!("{:02}  {}", i + 1, NAMES[i]),
+                                        FontId::proportional((width / 10.).min(15.)),
+                                        ui.visuals().text_color(),
+                                    );
+                                    if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                        picked = Some(i);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                if let Some(i) = picked {
+                    self.choice = i;
+                    self.gallery = None;
+                    if !self.tour && !app.demo {
+                        pref(&theme_file(self.workspace), &saved(i));
+                    }
+                } else if self.gallery.is_some() {
+                    self.gallery = Some(page);
+                }
+            }
             if app.session.failed {
                 text(&p, pos2(mid, 95.), "Windows   ·   ⚠", 17., ink);
             }
@@ -1068,7 +1201,7 @@ impl Shell {
     }
 }
 pub fn glass_tint(theme: usize) -> [u8; 3] {
-    match theme {
+    match PALETTE[theme] {
         1 | 4 => [255, 235, 221],
         2 | 5 => [11, 23, 58],
         6 => [3, 28, 37],
@@ -1085,14 +1218,31 @@ mod tests {
     fn seasons() {
         for month in 1..=12 {
             for hour in 0..24 {
-                assert!(auto(month, hour) < 8)
+                for day in 1..=31 {
+                    assert!(daily(month, hour, day) < AUTO)
+                }
             }
         }
-        assert_eq!(auto(12, 22), 6);
-        assert_eq!(auto(6, 10), 0)
+        assert!(SNOW[daily(12, 22, 1)]);
+        assert_eq!(daily(6, 10, 1), 0)
+    }
+    #[test]
+    fn gallery_cycle() {
+        let mut value = AUTO;
+        for i in 0..=AUTO {
+            value = cycle(value, false);
+            assert_eq!(value, i);
+            assert_eq!(restore(&saved(i), 999), i);
+            assert_eq!(cycle(cycle(i, true), false), i);
+        }
+        assert_eq!(restore("8", 0), AUTO);
+        assert_eq!(AUTO, 50);
     }
     #[test]
     fn assets() {
+        for data in THUMBS {
+            assert!(image::load_from_memory(data).is_ok());
+        }
         for (bg, blur) in THEMES {
             assert!(image::load_from_memory(bg).is_ok());
             assert!(image::load_from_memory(blur).is_ok());
