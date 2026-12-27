@@ -41,9 +41,34 @@ pub struct Config {
     pub hide: bool,
     pub menu: bool,
 }
+#[derive(Clone, Copy)]
+pub enum StartAction {
+    Toggle,
+    Set(bool),
+}
+impl StartAction {
+    // Fold even rapid clicks received between two UI frames. A press over
+    // another program always brings Start up, even if it was open behind it.
+    fn press(pending: Option<Self>, desktop: bool) -> Option<Self> {
+        if !desktop {
+            return Some(Self::Set(true));
+        }
+        match pending {
+            None => Some(Self::Toggle),
+            Some(Self::Toggle) => None,
+            Some(Self::Set(open)) => Some(Self::Set(!open)),
+        }
+    }
+    pub fn opens(self, open: bool) -> bool {
+        match self {
+            Self::Toggle => !open,
+            Self::Set(next) => next,
+        }
+    }
+}
 #[derive(Default)]
 struct Shared {
-    start: AtomicBool,
+    start: Mutex<Option<StartAction>>,
     pin_requests: Mutex<Vec<std::path::PathBuf>>,
     actions: std::sync::atomic::AtomicU32,
     zen: AtomicBool,
@@ -80,8 +105,8 @@ impl Shelf {
     pub fn set_zen(&self, v: bool) {
         self.shared.zen.store(v, Ordering::Release)
     }
-    pub fn requested(&self) -> bool {
-        self.shared.start.swap(false, Ordering::AcqRel)
+    pub fn take_start(&self) -> Option<StartAction> {
+        self.shared.start.lock().unwrap().take()
     }
     pub fn take_pins(&self) -> Vec<std::path::PathBuf> {
         std::mem::take(&mut *self.shared.pin_requests.lock().unwrap())
@@ -702,7 +727,11 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 let button = i - page.slots - 1;
                 if i == 0 || (0..=4).contains(&button) {
                     if i == 0 {
-                        state.start.store(true, Ordering::Release);
+                        let mut pending = state.start.lock().unwrap();
+                        *pending = StartAction::press(
+                            *pending,
+                            GetForegroundWindow() == root && IsIconic(root) == 0,
+                        );
                     } else {
                         state.actions.fetch_or(1 << button, Ordering::AcqRel);
                     }
@@ -794,6 +823,20 @@ mod tests {
                 assert_eq!(seen, (0..n).collect::<Vec<_>>());
             }
         }
+    }
+    #[test]
+    fn start_button_toggles_but_restores_from_other_apps() {
+        let toggle = StartAction::press(None, true).unwrap();
+        assert!(toggle.opens(false));
+        assert!(!toggle.opens(true));
+        assert!(StartAction::press(Some(toggle), true).is_none());
+        let restore = StartAction::press(None, false).unwrap();
+        assert!(restore.opens(false) && restore.opens(true));
+        assert!(
+            !StartAction::press(Some(restore), true)
+                .unwrap()
+                .opens(false)
+        );
     }
     #[test]
     fn stress_split_panels() {

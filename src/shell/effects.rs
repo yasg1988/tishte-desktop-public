@@ -456,7 +456,7 @@ impl Shell {
         if self.effects.controls {
             let dy = a.height() - 564.;
             let card = box_at(w - 293., 90. + dy, 269., 336.);
-            self.glass(&p, a, card, 26);
+            self.glass_surface(&p, a, card, 26, true);
             text(&p, pos2(card.center().x, 117. + dy), title, 18., ink);
             let rows = [
                 ("Wi-Fi", "network-wifi"),

@@ -268,7 +268,7 @@ impl Browser {
         tab.go(p, true, ctx);
         self.tabs.push(tab);
     }
-    pub(super) fn draw(&mut self, ctx: &Context, l: usize, demo: bool) {
+    pub(super) fn draw(&mut self, ctx: &Context, l: usize, demo: bool) -> Option<Rect> {
         let t = |v: [&'static str; 4]| v[l];
         let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
         if self.tabs.is_empty() {
@@ -284,17 +284,15 @@ impl Browser {
         let mut new = None;
         let mut close = None;
         let dark = self.dark;
-        let (ink, accent, panel) = if dark {
+        let (ink, accent) = if dark {
             (
                 Color32::from_rgb(237, 247, 255),
                 Color32::from_rgb(117, 217, 255),
-                Color32::from_rgba_unmultiplied(16, 32, 53, 224),
             )
         } else {
             (
                 Color32::from_rgb(20, 38, 59),
                 Color32::from_rgb(16, 93, 158),
-                Color32::from_rgba_unmultiplied(237, 248, 255, 232),
             )
         };
         if let Some(rx) = &self.job
@@ -313,30 +311,22 @@ impl Browser {
         let mut action = None;
         let width = (ctx.screen_rect().width() - 64.).clamp(340., 960.);
         let height = (ctx.screen_rect().height() - 320.).clamp(142., 510.);
-        Window::new(format!("{}   ·   F3", TITLE[l]))
+        let title = format!("{}   ·   F3", TITLE[l]);
+        let window = Window::new(title.as_str())
             .id(Id::new("tishte-files"))
-            .open(&mut show)
+            .title_bar(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .resizable(false)
             .collapsible(false)
-            .frame(
-                Frame::window(&ctx.style())
-                    .inner_margin(16)
-                    .corner_radius(22)
-                    .fill(panel)
-                    .stroke(Stroke::new(1., Color32::from_white_alpha(172))),
-            )
+            .frame(glass_frame(16, 22))
             .show(ctx, |ui| {
-                *ui.visuals_mut() = if dark {
-                    Visuals::dark()
-                } else {
-                    Visuals::light()
-                };
+                *ui.visuals_mut() = glass_visuals(dark, ink);
                 ui.visuals_mut().selection.bg_fill = accent.gamma_multiply(0.25);
                 ui.visuals_mut().widgets.inactive.corner_radius = 8.into();
                 ui.visuals_mut().override_text_color = Some(ink);
                 ui.set_width(width);
                 ui.spacing_mut().button_padding = vec2(7., 5.);
+                glass_heading(ui, &title, &mut show);
                 ScrollArea::horizontal()
                     .id_salt("file_tabs")
                     .show(ui, |ui| {
@@ -796,6 +786,7 @@ impl Browser {
             self.tabs.clear();
             self.active = 0;
         }
+        window.map(|w| w.response.rect)
     }
 }
 fn safe_name(n: &str) -> bool {

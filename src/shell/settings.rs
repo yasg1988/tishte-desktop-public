@@ -197,325 +197,326 @@ impl Shell {
         let mut show = true;
         let mut reload = false;
         let mut install = None;
-        Window::new(format!(
-            "{}    ·    {}",
-            TITLE[l],
-            env!("CARGO_PKG_VERSION")
-        ))
-        .id(Id::new("tishte-settings"))
-        .open(&mut show)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(466.)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .max_height((ctx.screen_rect().height() - 195.).max(270.))
-        .vscroll(true)
-        .frame(
-            Frame::window(&ctx.style())
-                .inner_margin(19)
-                .corner_radius(21)
-                .fill(Color32::from_rgba_unmultiplied(17, 31, 51, 245))
-                .stroke(Stroke::new(1., Color32::from_white_alpha(96))),
-        )
-        .show(ctx, |ui| {
-            *ui.visuals_mut() = Visuals::dark();
-            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(231, 242, 255));
-            ui.spacing_mut().item_spacing = vec2(8., 9.);
-            ui.spacing_mut().button_padding = vec2(10., 6.);
-            ui.horizontal_wrapped(|ui| {
-                for (i, lang) in LANGS.iter().enumerate() {
-                    if ui.selectable_label(i == l, lang.name).clicked() {
-                        app.language = i;
-                        if !demo {
-                            pref("language.txt", lang.code);
+        let dark = s.dark(self.current);
+        let title = format!("{}    ·    {}", TITLE[l], env!("CARGO_PKG_VERSION"));
+        let window = Window::new(title.as_str())
+            .id(Id::new("tishte-settings"))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(466.)
+            .default_height(510.)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .max_height((ctx.screen_rect().height() - 195.).max(270.))
+            .vscroll(true)
+            .frame(glass_frame(19, 21))
+            .show(ctx, |ui| {
+                *ui.visuals_mut() = glass_visuals(
+                    dark,
+                    if dark {
+                        Color32::from_rgb(231, 242, 255)
+                    } else {
+                        Color32::from_rgb(17, 36, 50)
+                    },
+                );
+                ui.spacing_mut().item_spacing = vec2(8., 9.);
+                ui.spacing_mut().button_padding = vec2(10., 6.);
+                glass_heading(ui, &title, &mut show);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, lang) in LANGS.iter().enumerate() {
+                        if ui.selectable_label(i == l, lang.name).clicked() {
+                            app.language = i;
+                            if !demo {
+                                pref("language.txt", lang.code);
+                            }
                         }
                     }
-                }
-            });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(t(["Тема", "Теме", "Тема", "Тема"]));
-                for (i, name) in [
-                    t(["Авто", "Автоматла", "Автоматла", "Автоматик"]),
-                    t(["Светлая", "Волгыдо", "Валгыды", "Якты"]),
-                    t(["Тёмная", "Пычкемыш", "Пычкемӹш", "Караңгы"]),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    if ui.selectable_value(&mut s.mode, i, *name).clicked() && !demo {
-                        pref("mode.txt", MODES[i]);
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(t(["Тема", "Теме", "Тема", "Тема"]));
+                    for (i, name) in [
+                        t(["Авто", "Автоматла", "Автоматла", "Автоматик"]),
+                        t(["Светлая", "Волгыдо", "Валгыды", "Якты"]),
+                        t(["Тёмная", "Пычкемыш", "Пычкемӹш", "Караңгы"]),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        if ui.selectable_value(&mut s.mode, i, *name).clicked() && !demo {
+                            pref("mode.txt", MODES[i]);
+                        }
                     }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(LANGS[l].bar);
-                for (i, name) in [
-                    t(["Обычная", "Тыглай", "Тыглай", "Гадәти"]),
-                    t(["Компактная", "Изирак", "Изирӓк", "Җыйнак"]),
-                    t(["Крупная", "Кугурак", "Кугурак", "Эре"]),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    if ui.selectable_value(&mut s.density, i, *name).clicked() && !demo {
-                        pref("density.txt", DENSITY[i]);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(LANGS[l].bar);
+                    for (i, name) in [
+                        t(["Обычная", "Тыглай", "Тыглай", "Гадәти"]),
+                        t(["Компактная", "Изирак", "Изирӓк", "Җыйнак"]),
+                        t(["Крупная", "Кугурак", "Кугурак", "Эре"]),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        if ui.selectable_value(&mut s.density, i, *name).clicked() && !demo {
+                            pref("density.txt", DENSITY[i]);
+                        }
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(t(["Масштаб", "Масштаб", "Масштаб", "Масштаб"]));
-                if ui
-                    .add(Slider::new(&mut s.zoom, 80..=125).step_by(5.).suffix("%"))
-                    .changed()
-                {
-                    ctx.set_zoom_factor(s.zoom as f32 / 100.);
-                    if !demo {
-                        pref("zoom.txt", &s.zoom.to_string());
+                });
+                ui.horizontal(|ui| {
+                    ui.label(t(["Масштаб", "Масштаб", "Масштаб", "Масштаб"]));
+                    if ui
+                        .add(Slider::new(&mut s.zoom, 80..=125).step_by(5.).suffix("%"))
+                        .changed()
+                    {
+                        ctx.set_zoom_factor(s.zoom as f32 / 100.);
+                        if !demo {
+                            pref("zoom.txt", &s.zoom.to_string());
+                        }
                     }
-                }
-            });
-            if ui
-                .checkbox(
-                    &mut self.clear,
-                    t([
-                        "Прозрачное стекло",
-                        "Вашталтше стекло",
-                        "Вашталтшы стекло",
-                        "Үтә күренмәле пыяла",
-                    ]),
-                )
-                .changed()
-                && !demo
-            {
-                pref("glass.txt", if self.clear { "clear" } else { "dense" });
-            }
-            if ui
-                .checkbox(
-                    &mut self.animate,
-                    t([
-                        "Анимация фона",
-                        "Фон анимаций",
-                        "Фон анимаци",
-                        "Фон анимациясе",
-                    ]),
-                )
-                .changed()
-                && !demo
-            {
-                pref("motion.txt", if self.animate { "1" } else { "0" });
-            }
-            if ui
-                .checkbox(
-                    &mut self.autohide,
-                    t([
-                        "Скрывать панель автоматически",
-                        "Панельым автоматла шылташ",
-                        "Панельӹм автоматла шылташ",
-                        "Панельне автоматик яшерү",
-                    ]),
-                )
-                .changed()
-                && !demo
-            {
-                pref("hide.txt", if self.autohide { "1" } else { "0" });
-            }
-            ui.add_enabled_ui(!demo, |ui| {
+                });
                 if ui
                     .checkbox(
-                        &mut s.autorun,
+                        &mut self.clear,
                         t([
-                            "Запускать при входе в Windows",
-                            "Windows дене колташ",
-                            "Windows доно колташ",
-                            "Windows белән эшләтү",
+                            "Прозрачное стекло",
+                            "Вашталтше стекло",
+                            "Вашталтшы стекло",
+                            "Үтә күренмәле пыяла",
                         ]),
                     )
                     .changed()
-                    && (if s.autorun {
-                        startup::install()
-                    } else {
-                        startup::uninstall()
-                    })
-                    .is_err()
+                    && !demo
                 {
-                    s.autorun = !s.autorun;
-                    s.status = 2;
+                    pref("glass.txt", if self.clear { "clear" } else { "dense" });
                 }
                 if ui
-                    .checkbox(&mut s.alt, format!("{}  ·  Alt + Space", LANGS[l].search))
+                    .checkbox(
+                        &mut self.animate,
+                        t([
+                            "Анимация фона",
+                            "Фон анимаций",
+                            "Фон анимаци",
+                            "Фон анимациясе",
+                        ]),
+                    )
                     .changed()
+                    && !demo
                 {
-                    pref("alt.txt", if s.alt { "1" } else { "0" });
-                    s.status = 3;
+                    pref("motion.txt", if self.animate { "1" } else { "0" });
                 }
-                if s.alt && s.status != 3 && !app.extra.hotkey.as_ref().is_some_and(|k| k.alt) {
-                    ui.label(t([
-                        "Alt + Space занято",
-                        "Alt + Space эрыкан огыл",
-                        "Alt + Space эрӹкӓн агыл",
-                        "Alt + Space буш түгел",
-                    ]));
+                if ui
+                    .checkbox(
+                        &mut self.autohide,
+                        t([
+                            "Скрывать панель автоматически",
+                            "Панельым автоматла шылташ",
+                            "Панельӹм автоматла шылташ",
+                            "Панельне автоматик яшерү",
+                        ]),
+                    )
+                    .changed()
+                    && !demo
+                {
+                    pref("hide.txt", if self.autohide { "1" } else { "0" });
                 }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!demo, |ui| {
                     if ui
-                        .button(t([
-                            "Сохранить копию",
-                            "Копийым аралаш",
-                            "Копи аралаш",
-                            "Күчермәне саклау",
-                        ]))
-                        .clicked()
-                    {
-                        s.status = if preference()
-                            .and_then(|p| backup(p.parent()?).ok())
-                            .is_some()
-                        {
-                            1
+                        .checkbox(
+                            &mut s.autorun,
+                            t([
+                                "Запускать при входе в Windows",
+                                "Windows дене колташ",
+                                "Windows доно колташ",
+                                "Windows белән эшләтү",
+                            ]),
+                        )
+                        .changed()
+                        && (if s.autorun {
+                            startup::install()
                         } else {
-                            2
-                        };
-                        s.confirm = false;
-                    }
-                    if ui
-                        .button(t(["Восстановить", "Угыч ышташ", "Угыч ышташ", "Торгызу"]))
-                        .clicked()
+                            startup::uninstall()
+                        })
+                        .is_err()
                     {
-                        s.confirm = !s.confirm;
-                    }
-                    if ui
-                        .button(t([
-                            "Папка настроек",
-                            "Келыштарымаш папке",
-                            "Келӹштӓрӹмӓш папка",
-                            "Көйләүләр папкасы",
-                        ]))
-                        .clicked()
-                        && let Some(p) = preference().and_then(|p| p.parent().map(PathBuf::from))
-                    {
-                        let _ = fs::create_dir_all(&p);
-                        desktop::open(&Target::Shortcut(p));
-                    }
-                });
-                if s.confirm
-                    && ui
-                        .button(t([
-                            "Заменить настройки из копии",
-                            "Копий гыч алмашташ",
-                            "Копи гӹц алмашташ",
-                            "Күчермәдән алыштыру",
-                        ]))
-                        .clicked()
-                {
-                    s.confirm = false;
-                    reload = preference()
-                        .and_then(|p| restore_files(p.parent()?).ok())
-                        .is_some();
-                    if !reload {
+                        s.autorun = !s.autorun;
                         s.status = 2;
                     }
-                }
-                match s.status {
-                    1 => {
+                    if ui
+                        .checkbox(&mut s.alt, format!("{}  ·  Alt + Space", LANGS[l].search))
+                        .changed()
+                    {
+                        pref("alt.txt", if s.alt { "1" } else { "0" });
+                        s.status = 3;
+                    }
+                    if s.alt && s.status != 3 && !app.extra.hotkey.as_ref().is_some_and(|k| k.alt) {
                         ui.label(t([
-                            "✓ Копия сохранена",
-                            "✓ Копий аралалтеш",
-                            "✓ Копи аралалтеш",
-                            "✓ Күчермә сакланды",
+                            "Alt + Space занято",
+                            "Alt + Space эрыкан огыл",
+                            "Alt + Space эрӹкӓн агыл",
+                            "Alt + Space буш түгел",
                         ]));
                     }
-                    2 => {
-                        ui.label(LANGS[l].error);
-                    }
-                    3 => {
-                        ui.label(t([
-                            "После перезапуска Тиште",
-                            "Тиштем угыч колташ",
-                            "Тиштем угыч колташ",
-                            "Тиштене яңадан эшләтегез",
-                        ]));
-                    }
-                    _ => {}
-                }
-                ui.separator();
-                if ui
-                    .checkbox(
-                        &mut s.up.auto,
-                        t([
-                            "Проверять обновления на GitHub",
-                            "GitHub гыч у версийым тергаш",
-                            "GitHub гӹц у версим тергӓш",
-                            "GitHub аша яңартуларны тикшерү",
-                        ]),
-                    )
-                    .changed()
-                {
-                    pref("updates.txt", if s.up.auto { "1" } else { "0" });
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if !matches!(s.up.state, State::Downloading | State::Checking)
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(t([
+                                "Сохранить копию",
+                                "Копийым аралаш",
+                                "Копи аралаш",
+                                "Күчермәне саклау",
+                            ]))
+                            .clicked()
+                        {
+                            s.status = if preference()
+                                .and_then(|p| backup(p.parent()?).ok())
+                                .is_some()
+                            {
+                                1
+                            } else {
+                                2
+                            };
+                            s.confirm = false;
+                        }
+                        if ui
+                            .button(t(["Восстановить", "Угыч ышташ", "Угыч ышташ", "Торгызу"]))
+                            .clicked()
+                        {
+                            s.confirm = !s.confirm;
+                        }
+                        if ui
+                            .button(t([
+                                "Папка настроек",
+                                "Келыштарымаш папке",
+                                "Келӹштӓрӹмӓш папка",
+                                "Көйләүләр папкасы",
+                            ]))
+                            .clicked()
+                            && let Some(p) =
+                                preference().and_then(|p| p.parent().map(PathBuf::from))
+                        {
+                            let _ = fs::create_dir_all(&p);
+                            desktop::open(&Target::Shortcut(p));
+                        }
+                    });
+                    if s.confirm
                         && ui
-                            .button(t(["Проверить сейчас", "Тергаш", "Тергӓш", "Тикшерү"]))
+                            .button(t([
+                                "Заменить настройки из копии",
+                                "Копий гыч алмашташ",
+                                "Копи гӹц алмашташ",
+                                "Күчермәдән алыштыру",
+                            ]))
                             .clicked()
                     {
-                        s.up.start(None, ctx);
+                        s.confirm = false;
+                        reload = preference()
+                            .and_then(|p| restore_files(p.parent()?).ok())
+                            .is_some();
+                        if !reload {
+                            s.status = 2;
+                        }
                     }
-                    match &s.up.state {
-                        State::Idle => {}
-                        State::Current => {
+                    match s.status {
+                        1 => {
                             ui.label(t([
-                                "Новых выпусков нет",
-                                "У версий уке",
-                                "У верси уке",
-                                "Яңа чыгарылыш юк",
+                                "✓ Копия сохранена",
+                                "✓ Копий аралалтеш",
+                                "✓ Копи аралалтеш",
+                                "✓ Күчермә сакланды",
                             ]));
                         }
-                        State::Error => {
+                        2 => {
                             ui.label(LANGS[l].error);
                         }
-                        State::Checking | State::Downloading => {
-                            ui.spinner();
-                            ui.label(if matches!(s.up.state, State::Checking) {
-                                t([
-                                    "Проверка обновлений",
-                                    "У версийым тергымаш",
-                                    "У версим тергӹмӓш",
-                                    "Яңартулар тикшерелә",
-                                ])
-                            } else {
-                                t(["Загрузка", "Тултарымаш", "Тылтарымаш", "Йөкләү"])
-                            });
+                        3 => {
+                            ui.label(t([
+                                "После перезапуска Тиште",
+                                "Тиштем угыч колташ",
+                                "Тиштем угыч колташ",
+                                "Тиштене яңадан эшләтегез",
+                            ]));
                         }
-                        State::Available(r) => {
-                            if ui
-                                .button(format!(
-                                    "↓  {}  ·  {}",
-                                    t(["Скачать", "Тултараш", "Тылтараш", "Йөкләргә"]),
-                                    r.tag
-                                ))
-                                .clicked()
-                            {
-                                s.up.start(Some(r.clone()), ctx);
-                            }
-                        }
-                        State::Ready(p) => {
-                            if ui
-                                .button(t([
-                                    "Закрыть Тиште и открыть установщик",
-                                    "Тиштем петырен шындыше программым почаш",
-                                    "Тиштем питӹрен шындышы программым пачаш",
-                                    "Тиштене ябып урнаштыруны башлау",
-                                ]))
-                                .clicked()
-                            {
-                                install = Some(p.clone());
-                            }
-                        }
+                        _ => {}
                     }
+                    ui.separator();
+                    if ui
+                        .checkbox(
+                            &mut s.up.auto,
+                            t([
+                                "Проверять обновления на GitHub",
+                                "GitHub гыч у версийым тергаш",
+                                "GitHub гӹц у версим тергӓш",
+                                "GitHub аша яңартуларны тикшерү",
+                            ]),
+                        )
+                        .changed()
+                    {
+                        pref("updates.txt", if s.up.auto { "1" } else { "0" });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !matches!(s.up.state, State::Downloading | State::Checking)
+                            && ui
+                                .button(t(["Проверить сейчас", "Тергаш", "Тергӓш", "Тикшерү"]))
+                                .clicked()
+                        {
+                            s.up.start(None, ctx);
+                        }
+                        match &s.up.state {
+                            State::Idle => {}
+                            State::Current => {
+                                ui.label(t([
+                                    "Новых выпусков нет",
+                                    "У версий уке",
+                                    "У верси уке",
+                                    "Яңа чыгарылыш юк",
+                                ]));
+                            }
+                            State::Error => {
+                                ui.label(LANGS[l].error);
+                            }
+                            State::Checking | State::Downloading => {
+                                ui.spinner();
+                                ui.label(if matches!(s.up.state, State::Checking) {
+                                    t([
+                                        "Проверка обновлений",
+                                        "У версийым тергымаш",
+                                        "У версим тергӹмӓш",
+                                        "Яңартулар тикшерелә",
+                                    ])
+                                } else {
+                                    t(["Загрузка", "Тултарымаш", "Тылтарымаш", "Йөкләү"])
+                                });
+                            }
+                            State::Available(r) => {
+                                if ui
+                                    .button(format!(
+                                        "↓  {}  ·  {}",
+                                        t(["Скачать", "Тултараш", "Тылтараш", "Йөкләргә"]),
+                                        r.tag
+                                    ))
+                                    .clicked()
+                                {
+                                    s.up.start(Some(r.clone()), ctx);
+                                }
+                            }
+                            State::Ready(p) => {
+                                if ui
+                                    .button(t([
+                                        "Закрыть Тиште и открыть установщик",
+                                        "Тиштем петырен шындыше программым почаш",
+                                        "Тиштем питӹрен шындышы программым пачаш",
+                                        "Тиштене ябып урнаштыруны башлау",
+                                    ]))
+                                    .clicked()
+                                {
+                                    install = Some(p.clone());
+                                }
+                            }
+                        }
+                    });
                 });
             });
-        });
         s.show = show;
         if let Some(p) = install {
             if desktop::open(&Target::Shortcut(p)) {
@@ -523,6 +524,9 @@ impl Shell {
             } else {
                 s.status = 2;
             }
+        }
+        if let Some(win) = window {
+            self.window_glass(ctx, win.response.rect, 21);
         }
         if reload {
             app.language = lang::index(&read("language.txt"));

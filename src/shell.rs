@@ -144,6 +144,56 @@ fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
     }
     galley.rows.first().map(|r| r.text()).unwrap_or_default()
 }
+// Egui draws floating windows above the desktop. Paint the glass in the
+// desktop layer using the actual window bounds, never a previous-frame estimate.
+fn glass_frame(margin: i8, radius: u8) -> Frame {
+    Frame::new()
+        .inner_margin(margin)
+        .corner_radius(radius)
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::new(1., Color32::from_white_alpha(100)))
+}
+fn glass_heading(ui: &mut Ui, title: &str, show: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.heading(
+            RichText::new(title)
+                .strong()
+                .color(ui.visuals().text_color()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_sized([28., 26.], Button::new(RichText::new("×").size(18.)))
+                .clicked()
+            {
+                *show = false;
+            }
+        });
+    });
+    ui.separator();
+}
+fn glass_visuals(dark: bool, ink: Color32) -> Visuals {
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    v.override_text_color = Some(ink);
+    let white = Color32::from_white_alpha;
+    let black = Color32::from_black_alpha;
+    v.extreme_bg_color = if dark { black(85) } else { white(138) };
+    v.faint_bg_color = if dark { white(16) } else { black(12) };
+    v.widgets.inactive.weak_bg_fill = if dark { white(32) } else { white(105) };
+    v.widgets.inactive.bg_stroke = Stroke::new(1., white(110));
+    v.widgets.hovered.weak_bg_fill = if dark { white(60) } else { white(178) };
+    for state in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+    ] {
+        state.corner_radius = 8.into();
+    }
+    v
+}
 // Keep a readable minimum width on smaller displays and at high UI zoom.
 fn menu_columns(width: f32, list: bool) -> usize {
     if list {
@@ -351,7 +401,16 @@ impl Film {
     }
 }
 impl Shell {
+    pub fn apply_start(&mut self, action: crate::shelf::StartAction) {
+        if action.opens(self.menu) {
+            self.start_menu();
+        } else {
+            self.menu = false;
+        }
+    }
     pub fn start_menu(&mut self) {
+        self.effects.controls = false;
+        self.gallery = None;
         self.tasks = tasks::Tasks::default();
         self.files = files::Browser::default();
         self.settings.show = false;
@@ -453,6 +512,20 @@ impl Shell {
     }
     fn glass(&self, p: &Painter, a: Rect, r: Rect, radius: u8) {
         self.glass_surface(p, a, r, radius, false);
+    }
+    fn window_glass(&self, ctx: &Context, rect: Rect, radius: u8) {
+        if !rect.is_positive() || !rect.is_finite() {
+            return;
+        }
+        let p = ctx.layer_painter(LayerId::background());
+        self.glass_surface(&p, ctx.screen_rect(), rect, radius, true);
+        let [r, g, b] = self.settings.tint(self.current);
+        let alpha = if self.clear { 71 } else { 92 };
+        p.rect_filled(
+            rect.shrink(3.),
+            radius.saturating_sub(3),
+            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+        );
     }
     fn glass_surface(&self, p: &Painter, a: Rect, r: Rect, radius: u8, menu: bool) {
         let dark = self.settings.dark(self.current);
@@ -685,6 +758,9 @@ impl Shell {
             self.blur = load(&ctx, THEMES[k].1)
         }
         let dark = self.settings.dark(k);
+        if ctx.style().visuals.dark_mode != dark {
+            ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
+        }
         let ink = if dark {
             Color32::WHITE
         } else {
@@ -864,14 +940,9 @@ impl Shell {
             Color32::WHITE,
         );
         if head.clicked() {
-            self.menu = !self.menu;
-            self.zen = false;
-            self.win = false;
-            self.only_pins = false;
-            self.folders.active = None;
+            self.apply_start(crate::shelf::StartAction::Toggle);
             app.query.clear();
-            self.page = 0;
-            app.focus = true;
+            app.focus = self.menu;
         }
         let mut open = None;
         let mut visible = Vec::new();
@@ -1678,22 +1749,15 @@ impl Shell {
             }
             if let Some(mut page) = self.gallery {
                 let mut picked = None;
-                eframe::egui::Window::new("Марий Эл   /   50")
+                let gallery_window = eframe::egui::Window::new("Марий Эл   /   50")
                     .id(Id::new("theme-picker"))
                     .title_bar(false)
-                    .frame(
-                        Frame::new()
-                            .inner_margin(22)
-                            .corner_radius(26)
-                            .fill(Color32::from_rgba_unmultiplied(13, 26, 44, 227))
-                            .stroke(Stroke::new(1., Color32::from_white_alpha(118))),
-                    )
+                    .frame(glass_frame(22, 26))
                     .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                     .resizable(false)
                     .collapsible(false)
                     .show(&ctx, |ui| {
-                        *ui.visuals_mut() = Visuals::dark();
-                        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                        *ui.visuals_mut() = glass_visuals(dark, ink);
                         ui.spacing_mut().button_padding = vec2(14., 5.);
                         ui.spacing_mut().interact_size.y = 32.;
                         ui.spacing_mut().item_spacing = vec2(9., 10.);
@@ -1772,6 +1836,9 @@ impl Shell {
                             });
                         }
                     });
+                if let Some(win) = gallery_window {
+                    self.window_glass(&ctx, win.response.rect, 26);
+                }
                 if let Some(i) = picked {
                     self.choice = i;
                     self.gallery = None;
@@ -1826,7 +1893,9 @@ impl Shell {
                 self.tasks = tasks::Tasks::default();
             } else {
                 self.tasks.dark = dark;
-                self.tasks.draw(&ctx, app.language, app.demo || self.tour);
+                if let Some(rect) = self.tasks.draw(&ctx, app.language, app.demo || self.tour) {
+                    self.window_glass(&ctx, rect, 20);
+                }
                 if !self.tasks.show {
                     self.tasks = tasks::Tasks::default();
                 }
@@ -1841,8 +1910,8 @@ impl Shell {
                 || self.zen
             {
                 self.files = files::Browser::default();
-            } else {
-                self.files.draw(&ctx, app.language, app.demo || self.tour);
+            } else if let Some(rect) = self.files.draw(&ctx, app.language, app.demo || self.tour) {
+                self.window_glass(&ctx, rect, 22);
             }
         }
         self.previews
@@ -1897,6 +1966,57 @@ mod tests {
             }
             assert_eq!(shell.player, expected);
         }
+    }
+    #[test]
+    fn start_buttons_and_desktop_click_close_the_menu() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        let mut render = |sh: &mut Shell, events: Vec<Event>| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ctx, |ui| sh.draw(&mut app, ui));
+                },
+            );
+        };
+        render(&mut shell, vec![]);
+        for (pos, open) in [
+            (pos2(49., 47.), true),
+            (pos2(49., 47.), false),
+            (pos2(49., 47.), true),
+            (pos2(220., 215.), false),
+        ] {
+            for pressed in [true, false] {
+                render(
+                    &mut shell,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(shell.menu, open);
+        }
+        shell.apply_start(crate::shelf::StartAction::Toggle);
+        assert!(shell.menu);
+        shell.folders.active = Some(7);
+        shell.apply_start(crate::shelf::StartAction::Toggle);
+        assert!(!shell.menu);
+        shell.apply_start(crate::shelf::StartAction::Toggle);
+        assert!(shell.menu && shell.folders.active.is_none());
     }
     #[test]
     fn task_monitor_shortcuts_switch_views() {

@@ -101,7 +101,7 @@ struct Session {
     failed: bool,
 }
 impl Session {
-    fn poll(&mut self, ctx: &Context, hwnd: isize) -> bool {
+    fn poll(&mut self, ctx: &Context, hwnd: isize) -> Option<shelf::StartAction> {
         if self.requested && ctx.cumulative_frame_nr() >= 2 {
             self.requested = false;
             if let Some(shelf) = shelf::Shelf::new(hwnd, ctx.clone())
@@ -120,7 +120,7 @@ impl Session {
             self.shelf.take();
             self.failed = true;
         }
-        self.shelf.as_ref().is_some_and(|s| s.requested())
+        self.shelf.as_ref().and_then(|s| s.take_start())
     }
 }
 struct Panel {
@@ -238,16 +238,18 @@ impl eframe::App for Panel {
         if self.session.requested {
             ctx.request_repaint();
         }
-        if self.session.poll(ctx, self.extra.hwnd)
-            || self.extra.hotkey.as_ref().is_some_and(|k| k.pressed())
-        {
+        let start = self.session.poll(ctx, self.extra.hwnd);
+        let shortcut = self.extra.hotkey.as_ref().is_some_and(|k| k.pressed());
+        if start.is_some() || shortcut {
             self.query.clear();
             self.selected = 0;
             self.tab = 0;
             if let Some(sh) = self.shell.as_mut() {
-                sh.start_menu();
-                sh.zen = false;
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                sh.apply_start(start.unwrap_or(shelf::StartAction::Set(true)));
+                self.focus = sh.menu;
+                if sh.menu {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                }
             } else {
                 self.change_view(ctx, false);
             }

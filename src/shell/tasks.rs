@@ -212,9 +212,9 @@ impl Tasks {
         rows
     }
 
-    pub(super) fn draw(&mut self, ctx: &Context, lang: usize, demo: bool) {
+    pub(super) fn draw(&mut self, ctx: &Context, lang: usize, demo: bool) -> Option<Rect> {
         if !self.show {
-            return;
+            return None;
         }
         self.poll(ctx);
         let t = |words: [&'static str; 4]| words[lang];
@@ -224,11 +224,6 @@ impl Tasks {
         let mut show = true;
         let mut activated = false;
         let dark = self.dark;
-        let bg = if dark {
-            Color32::from_rgba_unmultiplied(18, 33, 51, 248)
-        } else {
-            Color32::from_rgba_unmultiplied(243, 248, 255, 248)
-        };
         let ink = if dark {
             INK
         } else {
@@ -248,35 +243,18 @@ impl Tasks {
                 "Биремнәр диспетчеры"
             ])
         );
-        Window::new("tishte-tasks")
+        let window = Window::new("tishte-tasks")
             .title_bar(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
-            .frame(
-                Frame::window(&ctx.style())
-                    .inner_margin(14)
-                    .corner_radius(20)
-                    .fill(bg)
-                    .stroke(Stroke::new(1., ink.gamma_multiply(0.32))),
-            )
+            .frame(glass_frame(14, 20))
             .show(ctx, |ui| {
-                *ui.visuals_mut() = if dark {
-                    Visuals::dark()
-                } else {
-                    Visuals::light()
-                };
+                *ui.visuals_mut() = glass_visuals(dark, ink);
                 ui.visuals_mut().override_text_color = Some(ink);
                 ui.set_width(width);
                 ui.spacing_mut().button_padding = vec2(7., 5.);
-                ui.horizontal(|ui| {
-                    ui.heading(title);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(" × ").clicked() {
-                            show = false;
-                        }
-                    });
-                });
+                glass_heading(ui, &title, &mut show);
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
                         TextEdit::singleline(&mut self.query)
@@ -446,6 +424,7 @@ impl Tasks {
         if !show || activated {
             *self = Self::default();
         }
+        window.map(|w| w.response.rect)
     }
 }
 
