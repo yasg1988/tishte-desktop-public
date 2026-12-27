@@ -54,6 +54,11 @@ pub fn results<'a>(
             } else {
                 [
                     &e.title[..],
+                    crate::lang::caption(e, 0),
+                    match &e.target {
+                        Target::Shortcut(p) => p.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
+                        _ => "",
+                    },
                     crate::lang::caption(e, language),
                     crate::lang::role(e, language),
                     if matches!(e.target, Target::Shortcut(_)) {
@@ -338,6 +343,19 @@ fn language_changes_do_not_rename_targets() {
             let hit = results(l, std::iter::once(&e), q);
             assert_eq!(hit.len(), 1);
             assert!(hit[0].target == e.target);
+        }
+    }
+}
+
+#[test]
+fn search_local_shell_labels_and_raw_aliases() {
+    let e = Entry {
+        title: "Оптимизация дисков".into(),
+        target: Target::Shortcut("dfrgui.lnk".into()),
+    };
+    for l in 0..4 {
+        for q in ["dfrgui", "Оптимизация дисков", crate::lang::caption(&e, l)] {
+            assert_eq!(results(l, std::iter::once(&e), q).len(), 1);
         }
     }
 }

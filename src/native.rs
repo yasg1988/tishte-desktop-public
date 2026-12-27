@@ -10,6 +10,34 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
+pub fn display_name(path: &Path) -> Option<String> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut info = SHFILEINFOW::default();
+    let result = unsafe {
+        SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_DISPLAYNAME,
+        )
+    };
+    if result == 0 {
+        return None;
+    }
+    let len = info.szDisplayName.iter().position(|&v| v == 0)?;
+    let mut label = String::from_utf16_lossy(&info.szDisplayName[..len]);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        && label
+            .get(label.len().saturating_sub(4)..)
+            .is_some_and(|s| s.eq_ignore_ascii_case(".lnk"))
+    {
+        label.truncate(label.len() - 4);
+    }
+    (!label.trim().is_empty()).then_some(label)
+}
 pub fn shortcuts() -> Vec<Entry> {
     let mut items = Vec::new();
     for id in [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY] {

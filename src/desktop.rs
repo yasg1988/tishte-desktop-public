@@ -154,11 +154,11 @@ pub fn programs() -> Vec<Entry> {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
             {
-                let Some(title) = f
-                    .path()
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                else {
+                let Some(title) = crate::native::display_name(&f.path()).or_else(|| {
+                    f.path()
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                }) else {
                     continue;
                 };
                 entries.push(Entry {

@@ -178,9 +178,15 @@ impl Folders {
                 },
                 |id| id as usize,
             );
-            self.native
-                .entry(id)
-                .or_insert_with(|| (part.to_string_lossy().into_owned(), parent));
+            self.native.entry(id).or_insert_with(|| {
+                let raw = part.to_string_lossy();
+                let title = desktop::program_roots()
+                    .iter()
+                    .filter_map(|root| crate::native::display_name(&root.join(&path)))
+                    .find(|s| s != raw.as_ref())
+                    .unwrap_or_else(|| raw.into_owned());
+                (title, parent)
+            });
             parent = Some(id);
         }
         self.paths.insert(relative.into(), parent);
@@ -216,7 +222,7 @@ impl Folders {
             .unwrap_or_else(|| {
                 self.native
                     .get(&id)
-                    .map(|v| v.0.clone())
+                    .map(|v| lang::folder_label(&v.0, lang).to_owned())
                     .unwrap_or_else(|| NAMES[id.min(10)][lang].to_string())
             })
     }
@@ -459,6 +465,44 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn languages_follow_native_tree_and_keep_user_titles() {
+        let mut f = Folders::new(true);
+        let id = f
+            .directory(std::path::Path::new("Administrative Tools"))
+            .unwrap();
+        for (l, expected) in [
+            "Инструменты Windows",
+            "Windows ӱзгар-влак",
+            "Windows ӹзгӓрвлӓ",
+            "Windows кораллары",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(f.name(id, l), *expected);
+        }
+        f.data["names"][id.to_string()] = json!("Мои инструменты");
+        for l in 0..4 {
+            assert_eq!(f.name(id, l), "Мои инструменты");
+        }
+    }
+
+    #[test]
+    #[ignore = "report labels from the current Windows profile"]
+    fn live_start_labels() {
+        let mut f = Folders::new(true);
+        let apps = desktop::menu_programs(desktop::programs());
+        let mut items = apps.iter().collect();
+        f.groups(&mut items);
+        for id in f.native.keys() {
+            println!("folder {:?}", [0, 1, 2, 3].map(|l| f.name(*id, l)));
+        }
+        for e in apps {
+            println!("app {:?}", [0, 1, 2, 3].map(|l| lang::caption(&e, l)));
+        }
+    }
+
     #[test]
     fn start_tree() {
         let mut f = Folders::new(true);

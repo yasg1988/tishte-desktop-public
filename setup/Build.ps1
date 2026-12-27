@@ -3,8 +3,8 @@ $ErrorActionPreference='Stop'
 $Desktop=(Resolve-Path -LiteralPath $Desktop).Path
 $previous=@($UpgradeFrom|ForEach-Object {(Resolve-Path -LiteralPath $_).Path})
 $product=(Get-Item -LiteralPath $Desktop).VersionInfo
-if($product.ProductVersion -ne '0.7.0' -or $product.OriginalFilename -ne 'Tishte.exe'){
- throw 'Expected a release Tishte Desktop 0.7.0 executable. Check the Desktop input.'
+if($product.ProductVersion -ne '0.7.1' -or $product.OriginalFilename -ne 'Tishte.exe'){
+ throw 'Expected a release Tishte Desktop 0.7.1 executable. Check the Desktop input.'
 }
 Set-Location (Split-Path $PSScriptRoot)
 $csc="$env:windir\Microsoft.NET\Framework\v4.0.30319\csc.exe"

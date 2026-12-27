@@ -164,6 +164,10 @@ pub fn weekday(day: u16, lang: usize) -> &'static str {
 }
 
 // Only translate recognised shortcut captions. Never rewrite a user's document or window title.
+mod start;
+pub fn folder_label(name: &str, language: usize) -> &str {
+    start::label(name, language)
+}
 pub fn caption(e: &Entry, l: usize) -> &str {
     if matches!(e.target, Target::Window(_)) {
         return &e.title;
@@ -176,7 +180,7 @@ pub fn caption(e: &Entry, l: usize) -> &str {
         "Калькулятор" | "Calculator" => {
             ["Калькулятор", "Шотлымаш", "Шотлымаш", "Исәпләгеч"][l]
         }
-        "Параметры" | "Settings" => {
+        "Параметры" | "Настройки" | "Settings" => {
             ["Параметры", "Келыштарымаш", "Келӹштӓрӹмӓш", "Көйләүләр"][l]
         }
         "Task Manager" | "Диспетчер задач" => {
@@ -229,7 +233,7 @@ pub fn caption(e: &Entry, l: usize) -> &str {
         "Google Chrome" => "Chrome",
         "Windows PowerShell" => "PowerShell",
         "ChatGPT-Codex" => "Codex",
-        s => s,
+        s => start::label(s, l),
     }
 }
 pub fn role(e: &Entry, l: usize) -> &'static str {
