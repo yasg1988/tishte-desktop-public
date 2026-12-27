@@ -83,6 +83,18 @@ pub fn scaled(im: &Raster, side: u32) -> Raster {
 }
 // An explorer.exe shortcut to shell:AppsFolder otherwise shows the yellow folder.
 fn packaged_index(path: &[u16]) -> Option<i32> {
+    app_index(&link_arguments(path)?)
+}
+pub(crate) fn packaged_target(path: &Path) -> Option<String> {
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let text = link_arguments(&wide)?;
+    let target = text.trim().trim_matches('"');
+    target
+        .to_ascii_lowercase()
+        .starts_with(r"shell:appsfolder\")
+        .then(|| target.to_ascii_lowercase())
+}
+fn link_arguments(path: &[u16]) -> Option<String> {
     use windows::{
         Win32::{
             System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
@@ -97,7 +109,7 @@ fn packaged_index(path: &[u16]) -> Option<i32> {
         let mut args = [0u16; 512];
         link.GetArguments(&mut args).ok()?;
         let text = String::from_utf16_lossy(&args[..args.iter().position(|&c| c == 0)?]);
-        app_index(&text)
+        Some(text)
     }
 }
 pub fn app_index(text: &str) -> Option<i32> {

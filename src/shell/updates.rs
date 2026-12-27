@@ -235,6 +235,13 @@ mod tests {
             parse(data.to_string().as_bytes()),
             Some(State::Current)
         ));
+        data["tag_name"] = format!("v{}", env!("CARGO_PKG_VERSION")).into();
+        if !env!("CARGO_PKG_VERSION").contains('-') {
+            assert!(matches!(
+                parse(data.to_string().as_bytes()),
+                Some(State::Current)
+            ));
+        }
         data["tag_name"] = "v99.0.1".into();
         assert!(parse(data.to_string().as_bytes()).is_none());
         data["assets"] = serde_json::json!([{"name":"Tishte-Setup.exe","size":2048,"digest":format!("sha256:{}","a".repeat(64))}]);

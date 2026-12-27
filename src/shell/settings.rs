@@ -117,6 +117,24 @@ impl Settings {
             up,
         }
     }
+    // Preserve the saved preference when moving between displays. Only cap the
+    // effective zoom if the Start panel or the lower controls would be clipped.
+    fn fitted_zoom(preference: u32, available: Vec2) -> f32 {
+        (preference as f32 / 100.)
+            .min(available.x / 900.)
+            .min(available.y / 650.)
+            .max(0.25)
+    }
+    pub(super) fn fit_screen(&self, ctx: &Context, rect: Rect) {
+        if !rect.is_positive() || ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            return;
+        }
+        let current = ctx.zoom_factor();
+        let effective = Self::fitted_zoom(self.zoom, rect.size() * current);
+        if (effective - current).abs() > 0.002 {
+            ctx.set_zoom_factor(effective);
+        }
+    }
     pub fn dark(&self, k: usize) -> bool {
         match self.mode {
             1 => false,
@@ -499,6 +517,27 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zoom_keeps_start_and_controls_on_screen() {
+        for (w, h) in [
+            (1024., 768.),
+            (1280., 720.),
+            (1366., 768.),
+            (1920., 1080.),
+            (2560., 1440.),
+            (3840., 2160.),
+        ] {
+            for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+                for pref in [80, 100, 110, 125] {
+                    let area = vec2(w, h) / dpi;
+                    let z = Settings::fitted_zoom(pref, area);
+                    assert!(z <= pref as f32 / 100.);
+                    assert!(area.x / z >= 899.9 && area.y / z >= 649.9);
+                    assert!((Settings::fitted_zoom(pref, (area / z) * z) - z).abs() < 0.001);
+                }
+            }
+        }
+    }
     #[test]
     fn backup_restore() {
         let d = std::env::temp_dir().join(format!("tishte-{}-prefs", std::process::id()));

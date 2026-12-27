@@ -295,7 +295,7 @@ mod tests {
             height: 1080,
         };
         let l = s.place(Layout::new(1920, 1080, 96, 8, true));
-        assert_eq!(l.hit(l.x + 1, l.y), 0);
+        assert_eq!(l.hit(l.x + 1, l.y + l.height / 2), 0);
         assert!(s.trigger(POINT { x: -960, y: 939 }));
         assert!(!s.trigger(POINT { x: 960, y: 939 }));
     }

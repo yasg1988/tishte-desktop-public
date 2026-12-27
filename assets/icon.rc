@@ -1,1 +1,26 @@
+#pragma code_page(65001)
 1 ICON "assets/tishte.ico"
+1 VERSIONINFO
+ FILEVERSION @NUMBERS@
+ PRODUCTVERSION @NUMBERS@
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS 0x40004L
+ FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "041904B0"
+  BEGIN
+   VALUE "FileDescription", "Тиште Desktop\0"
+   VALUE "ProductName", "Тиште Desktop\0"
+   VALUE "FileVersion", "@VERSION@\0"
+   VALUE "ProductVersion", "@VERSION@\0"
+   VALUE "OriginalFilename", "Tishte.exe\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x419, 1200
+ END
+END

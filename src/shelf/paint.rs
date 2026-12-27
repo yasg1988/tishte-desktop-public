@@ -271,12 +271,7 @@ impl Face<'_> {
             let count = apps / stride - 1;
             let tray = self.layout.tray_start;
             let tray_width = w - tray;
-            let hover_x = if self.expanded && self.hover > count {
-                let (l, r) = super::tray_bounds(self.hover - count - 1, tray_width);
-                tray + (l + r) / 2
-            } else {
-                self.hover * stride + stride / 2
-            };
+            let hover_x = self.layout.center(self.hover);
             let fg = GetForegroundWindow() as isize;
             let accent = if dark { 0xe9ff85 } else { 0x451592 };
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
@@ -471,9 +466,9 @@ impl Face<'_> {
                     let stacked = matches!(index, 4 | 5);
                     if index != 6 {
                         let side = if stacked {
-                            (width * 3 / 5).max(12).min(width - 2)
+                            (width * 3 / 5).max(12).min(width - 2).min(h * 2 / 5)
                         } else {
-                            (width * 2 / 3).max(14).min(width - 2)
+                            (width * 2 / 3).max(14).min(width - 2).min(h * 3 / 5)
                         };
                         Glyph {
                             pixels,
@@ -507,9 +502,9 @@ impl Face<'_> {
                         bottom: h,
                     };
                     let height = if clock {
-                        (u * 30 / 100).max(11)
+                        (u * 30 / 100).max(13).min(((r - l) * 3 / 10).max(10))
                     } else {
-                        (u * 23 / 100).max(10)
+                        (u * 23 / 100).max(11).min(((r - l) * 2 / 5).max(10))
                     };
                     label(dc, cell, &text, height, ink);
                 }
@@ -525,9 +520,7 @@ impl Face<'_> {
             for y in 0..h {
                 pixels[(y * w + apps) as usize..(y * w + tray) as usize].fill(0);
                 for x in 0..h / 2 {
-                    let distance =
-                        (h as f32 / 2. - x as f32 - 0.5).hypot(h as f32 / 2. - y as f32 - 0.5);
-                    let coverage = (h as f32 / 2. + 0.5 - distance).clamp(0., 1.);
+                    let coverage = super::rim_alpha(h, x, y);
                     if coverage < 1. {
                         let cols = [x, apps - 1 - x, tray + x, w - 1 - x];
                         for &col in &cols[..if self.expanded { 4 } else { 2 }] {

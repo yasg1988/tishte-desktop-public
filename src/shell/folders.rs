@@ -1,18 +1,83 @@
 use super::*;
 use serde_json::{Value, json};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+/// Enumerate once on first use, then on F5. Resolve only visible Store icons.
+#[derive(Default)]
+struct Store {
+    started: bool,
+    programs: Option<Receiver<Vec<Entry>>>,
+    requests: Option<Sender<PathBuf>>,
+    images: Option<Receiver<(PathBuf, Option<ColorImage>)>>,
+}
+impl Folders {
+    pub fn update_store(
+        &mut self,
+        ctx: &Context,
+        apps: &mut Vec<Entry>,
+        icons: &mut HashMap<PathBuf, Option<TextureHandle>>,
+        refresh: bool,
+    ) {
+        let store = &mut self.store;
+        if store.programs.is_none() && (!store.started || refresh) {
+            let (send, recv) = mpsc::channel();
+            store.programs = Some(recv);
+            store.started = true;
+            let ctx = ctx.clone();
+            let current = if refresh { None } else { Some(apps.clone()) };
+            std::thread::spawn(move || {
+                let apps = desktop::menu_programs(current.unwrap_or_else(desktop::programs));
+                let _ = send.send(apps);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(rx) = &store.programs {
+            match rx.try_recv() {
+                Ok(found) => {
+                    *apps = found;
+                    store.programs = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => store.programs = None,
+                _ => {}
+            }
+        }
+        if let Some(rx) = &store.images {
+            for (path, image) in rx.try_iter() {
+                if let Some(tex) = icons.get_mut(&path) {
+                    *tex = image.map(|im| ctx.load_texture("store", im, TextureOptions::LINEAR));
+                }
+            }
+        }
+    }
+    pub fn request_icon(&mut self, ctx: &Context, path: PathBuf) {
+        let store = &mut self.store;
+        if store.requests.is_none() {
+            let (send, recv) = mpsc::channel::<PathBuf>();
+            let (images, rx) = mpsc::channel();
+            store.requests = Some(send);
+            store.images = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _apt = native::Apartment::enter();
+                for path in recv {
+                    let image = native::icon(&path);
+                    if images.send((path, image)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
+        if let Some(tx) = &store.requests {
+            let _ = tx.send(path);
+        }
+    }
+}
+
 const FIRST_NATIVE: usize = 1_000_000;
 pub(super) fn unique(entries: &mut Vec<&Entry>) {
     let mut names = std::collections::HashSet::new();
-    entries.retain(|e| {
-        let n = lang::caption(e, 0).trim().to_lowercase();
-        names.insert(match n.as_str() {
-            "telegram desktop" => "telegram".into(),
-            "microsoft word" => "word".into(),
-            "microsoft excel" => "excel".into(),
-            "microsoft powerpoint" => "powerpoint".into(),
-            _ => n,
-        })
-    });
+    entries.retain(|e| names.insert(desktop::menu_name(e)));
 }
 impl Folders {
     pub fn record(&mut self, t: &Target, apps: &[Entry]) {
@@ -51,6 +116,7 @@ fn key(e: &Entry) -> String {
     }
 }
 pub(super) struct Folders {
+    store: Store,
     pub active: Option<usize>,
     pub view: usize,
     data: Value,
@@ -78,6 +144,7 @@ impl Folders {
         };
         let view = data["view"].as_u64().unwrap_or(0).min(2) as usize;
         Self {
+            store: Store::default(),
             active: None,
             view,
             data,
@@ -428,6 +495,34 @@ mod tests {
         assert_eq!(f.active, Some(top));
         assert_eq!(f.back(), 2);
         assert_eq!(f.active, None);
+    }
+    #[test]
+    fn store_item_in_nested_folder_survives_reload() {
+        let mut f = Folders::new(true);
+        let link = Entry {
+            title: "Other".into(),
+            target: Target::Shortcut(desktop::program_roots()[0].join(r"Tools\More\Other.lnk")),
+        };
+        let app = Entry {
+            title: "App".into(),
+            target: Target::Shortcut(r"shell:AppsFolder\Test.Product_123456789abcd!App".into()),
+        };
+        let mut root = vec![&app, &link];
+        let top = f.groups(&mut root)[0].0;
+        assert_eq!(root.len(), 1);
+        f.enter(top, 0);
+        let child = f.groups(&mut vec![&app, &link])[0].0;
+        f.move_to(&app_drag(&app), child);
+        let mut restored = Folders::new(true);
+        restored.data = f.data;
+        let mut root = vec![&app, &link];
+        assert_eq!(restored.groups(&mut root)[0].1.len(), 2);
+        assert!(root.is_empty());
+        restored.enter(top, 0);
+        restored.enter(child, 0);
+        let mut direct = vec![&app, &link];
+        assert!(restored.groups(&mut direct).is_empty());
+        assert_eq!(direct.len(), 2);
     }
     #[test]
     fn virtual_folders() {

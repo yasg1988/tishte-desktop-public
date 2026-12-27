@@ -330,6 +330,10 @@ impl Shell {
     fn icon(&mut self, p: &Painter, e: &Entry, r: Rect) {
         if let Target::Shortcut(path) = &e.target
             && let Some(tex) = self.icons.entry(path.clone()).or_insert_with(|| {
+                if desktop::store_id(path).is_some() {
+                    self.folders.request_icon(p.ctx(), path.clone());
+                    return None;
+                }
                 native::icon(path).map(|im| p.ctx().load_texture("app", im, TextureOptions::LINEAR))
             })
         {
@@ -497,6 +501,9 @@ impl Shell {
     pub fn draw(&mut self, app: &mut Panel, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let a = ui.max_rect();
+        if !self.tour {
+            self.settings.fit_screen(&ctx, a);
+        }
         let w = a.width();
         let h = a.height();
         let mid = w / 2.;
@@ -680,10 +687,11 @@ impl Shell {
             } else {
                 native::shortcuts()
             };
-            if !app.demo {
-                app.apps = desktop::programs();
-            }
             self.icons.clear();
+        }
+        if !app.demo && !self.tour && (self.menu || pressed(Key::F5)) {
+            self.folders
+                .update_store(&ctx, &mut app.apps, &mut self.icons, pressed(Key::F5));
         }
         if !self.menu && self.icons.len() > 80 {
             self.icons.retain(|path, _| {
@@ -1832,6 +1840,66 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn start_menu_render_stress() {
+        // Exercise actual egui paint + tessellation and texture disposal over repeated opens.
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        shell.animate = false;
+        shell.autohide = false;
+        let mut peak = 0;
+        for (w, h) in [
+            (900., 650.),
+            (1024., 768.),
+            (1280., 720.),
+            (1366., 768.),
+            (1920., 1080.),
+            (2560., 1440.),
+            (3840., 2160.),
+        ] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+            for (lang, labels) in LANGS.iter().enumerate() {
+                app.language = lang;
+                for n in 0..60 {
+                    if n % 4 == 0 {
+                        shell.start_menu();
+                        shell.folders.view = (n / 4) % 3;
+                    }
+                    if n % 4 == 3 {
+                        shell.menu = false;
+                    }
+                    app.query = if n % 4 == 2 {
+                        "блок".into()
+                    } else {
+                        String::new()
+                    };
+                    let frame = ctx.run(
+                        RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            CentralPanel::default()
+                                .frame(Frame::NONE)
+                                .show(ctx, |ui| shell.draw(&mut app, ui));
+                        },
+                    );
+                    if shell.menu {
+                        for title in [labels.apps, labels.windows] {
+                            assert!(frame.shapes.iter().any(|s|matches!(&s.shape,Shape::Text(t) if t.galley.text()==title && screen.contains(t.pos))),"{title} at {w} x {h}");
+                        }
+                    }
+                    let jobs = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+                    assert!(!jobs.is_empty());
+                    peak = peak.max(jobs.len());
+                    assert!(shell.icons.len() < 80);
+                }
+            }
+        }
+        assert!(peak < 1000, "{peak} drawing jobs");
     }
     #[test]
     fn folder_view_and_search() {

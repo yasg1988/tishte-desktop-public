@@ -112,15 +112,21 @@ fn window_icon(h: HWND) -> Option<Icon> {
     }
 }
 pub(super) fn alias(title: &str) -> String {
-    match title.to_lowercase().as_str() {
+    match title.trim().to_lowercase().as_str() {
         "file explorer" | "проводник" => "explorer",
         "google chrome" => "chrome",
         "microsoft edge" => "msedge",
-        "word" => "winword",
-        "powerpoint" => "powerpnt",
+        "word" | "microsoft word" => "winword",
+        "microsoft excel" => "excel",
+        "microsoft outlook" => "outlook",
+        "microsoft onenote" => "onenote",
+        "telegram desktop" => "telegram",
+        "visual studio code" => "code",
+        "microsoft store" => "winstore.app",
+        "powerpoint" | "microsoft powerpoint" => "powerpnt",
         "windows powershell" => "powershell",
         "chatgpt-codex" | "codex" => "chatgpt",
-        "access" => "msaccess",
+        "access" | "microsoft access" => "msaccess",
         other => other,
     }
     .to_owned()
@@ -209,14 +215,29 @@ fn regroup(
 ) {
     let mut old = std::mem::take(items);
     // Preserve the order of both apps and cards when Windows changes Z order.
-    windows.sort_by_key(|(key, e)| {
-        let group = old.iter().position(|g| g.key == *key).unwrap_or(usize::MAX);
-        let pos = old
-            .get(group)
-            .and_then(|g| g.windows.iter().position(|w| w.target == e.target))
-            .unwrap_or(usize::MAX);
-        (group, pos)
-    });
+    // Index previous positions once. A group with dozens of documents
+    // shouldn't rescan all cards on each comparison during the refresh.
+    {
+        use std::collections::HashMap;
+        let mut groups = HashMap::new();
+        let mut positions = HashMap::new();
+        for (index, item) in old.iter().enumerate() {
+            groups.insert(item.key.as_str(), index);
+            for (rank, entry) in item.windows.iter().enumerate() {
+                if let Target::Window(hwnd) = entry.target {
+                    positions.insert((index, hwnd), rank);
+                }
+            }
+        }
+        windows.sort_by_key(|(key, e)| {
+            let group = groups.get(key.as_str()).copied().unwrap_or(usize::MAX);
+            let rank = match e.target {
+                Target::Window(h) => positions.get(&(group, h)).copied().unwrap_or(usize::MAX),
+                _ => usize::MAX,
+            };
+            (group, rank)
+        });
+    }
     let mut add = |key: String, entry: &Entry, is_pin: bool| {
         if let Some(item) = items.iter_mut().find(|it| it.key == key) {
             if !is_pin {
@@ -304,6 +325,35 @@ mod grouping {
         assert!(items[0].targets() == pins);
         regroup(&mut items, &[], vec![group(1), group(2)], fake);
         assert_eq!(items.len(), 1);
+    }
+    #[test]
+    fn many_documents_keep_stable_groups_across_focus_changes() {
+        let pins = [
+            "Microsoft Word",
+            "Word",
+            "Telegram Desktop",
+            "Microsoft PowerPoint",
+        ]
+        .map(|name| Entry {
+            title: name.into(),
+            target: Target::Shortcut(name.into()),
+        });
+        let mut items = vec![];
+        let mut windows = (1..=300)
+            .map(|n| {
+                (
+                    ["telegram", "powerpnt", "winword"][n as usize % 3].into(),
+                    window(n),
+                )
+            })
+            .collect::<Vec<(String, Entry)>>();
+        regroup(&mut items, &pins, windows.clone(), fake);
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|g| g.windows.len() == 100));
+        let before = signature(&items);
+        windows.reverse();
+        regroup(&mut items, &pins, windows, fake);
+        assert_eq!(signature(&items), before);
     }
     #[test]
     #[ignore = "Checks the local desktop without recording window titles"]

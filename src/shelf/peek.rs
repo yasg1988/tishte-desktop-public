@@ -48,6 +48,17 @@ impl Grid {
             bottom: top + self.h,
         }
     }
+    fn position(self, l: Layout, index: i32) -> RECT {
+        let left = (l.x + l.center(index) - self.width() / 2)
+            .clamp(l.screen.left, l.screen.left + l.screen.width - self.width());
+        let bottom = l.y - 6;
+        RECT {
+            left,
+            top: bottom - self.height(),
+            right: left + self.width(),
+            bottom,
+        }
+    }
     fn hit(self, x: i32, y: i32) -> Option<usize> {
         if x < 0 || y < 0 || x >= self.width() || y >= self.rows * self.h {
             return None;
@@ -154,19 +165,12 @@ impl Peek {
             self.thumbs.push(thumb);
         }
         if self.thumbs.iter().all(Option::is_none) {
-            grid.h = (u * 2 / 3).max(1)
+            grid.h = grid.h.min((u * 2 / 3).max(1))
         }
         self.grid = grid;
         let (w, h) = (grid.width(), grid.height());
-        let x = (l.x + self.index * l.stride + l.stride / 2 - w / 2)
-            .clamp(l.screen.left, l.screen.left + sw - w);
-        let y = l.y - h - 6;
-        self.rect = RECT {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
+        self.rect = grid.position(l, self.index);
+        let (x, y) = (self.rect.left, self.rect.top);
         unsafe {
             let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, u / 2, u / 2);
             if SetWindowRgn(self.hwnd, region, 0) == 0 {
@@ -389,6 +393,37 @@ mod tests {
                     btn.left > (card.left + card.right) / 2
                         && btn.bottom <= (card.top + card.bottom) / 2
                 );
+            }
+        }
+    }
+    #[test]
+    fn preview_rect_tracks_actual_icon_positions() {
+        for (left, top, sw, sh, dpi) in [
+            (-1920, -140, 1920, 1080, 96),
+            (0, 0, 1366, 768, 120),
+            (2560, -2160, 3840, 2160, 192),
+            (0, 0, 600, 900, 240),
+        ] {
+            let screen = Screen {
+                left,
+                top,
+                width: sw,
+                height: sh,
+            };
+            for count in [1, 7, 23, 98] {
+                let page = Page::new(sw, dpi, count, 0);
+                let layout = screen.place(Layout::new(sw, sh, dpi, page.slots, true));
+                for i in 1..=page.slots {
+                    let x = layout.x + i * layout.stride + layout.stride / 2;
+                    for n in [1, 2, 10, 100] {
+                        let grid = Grid::new(layout.unit.max(48), sw, layout.y - top - 12, n);
+                        let rect = grid.position(layout, i);
+                        assert!(rect.left >= left && rect.right <= left + sw);
+                        assert!(rect.top >= top && rect.bottom < layout.y);
+                        assert!(rect.left <= x && x < rect.right);
+                        assert_eq!(layout.hit(x, layout.y + layout.height / 2), i);
+                    }
+                }
             }
         }
     }

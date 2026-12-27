@@ -103,6 +103,7 @@ impl Drop for Shelf {
 
 // Lay out app icons and controls independently. Preserve a click-through gap.
 fn spacing(sw: i32, dpi: i32) -> (i32, i32, i32) {
+    let dpi = dpi.max(96);
     let margin = (24 * dpi / 96).min(sw / 40).max(12);
     let gap = (24 * dpi / 96).min(sw / 36).max(12);
     let tray = (492 * dpi / 96).min(sw * 43 / 100);
@@ -170,7 +171,13 @@ impl Layout {
         let scale = dpi.max(96).min((sw / 13).max(48));
         let (margin, gap, tray) = spacing(sw, dpi);
         let max_stride = ((sw - 2 * margin - gap - tray) / (count + 1)).max(1);
-        let unit = density.unit(scale).min(max_stride);
+        // On a portrait/high-DPI monitor the controls have less horizontal
+        // space than their nominal scale. Keep the two capsules in proportion.
+        let unit = density
+            .unit(scale)
+            .min(max_stride)
+            .min((2 * tray / 11).max(1))
+            .min((sh / 4).max(1));
         let stride = if expanded {
             (unit * 3 / 2).min(max_stride)
         } else {
@@ -213,14 +220,33 @@ impl Layout {
             unit,
         }
     }
+    fn center(self, slot: i32) -> i32 {
+        let apps = self.apps_width / self.stride;
+        if slot < apps {
+            return slot * self.stride + self.stride / 2;
+        }
+        let (left, right) = tray_bounds(slot - apps, self.width - self.tray_start);
+        self.tray_start + (left + right) / 2
+    }
+    fn holds_open(self, pos: POINT) -> bool {
+        let x = pos.x - self.x;
+        pos.y >= self.y
+            && pos.y < self.screen.top + self.screen.height
+            && ((0..self.apps_width).contains(&x) || (self.tray_start..self.width).contains(&x))
+    }
     fn hit(self, x: i32, y: i32) -> i32 {
         if x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height {
             let local = x - self.x;
+            let edge = if local < self.apps_width {
+                local.min(self.apps_width - 1 - local)
+            } else {
+                (local - self.tray_start).min(self.width - 1 - local)
+            };
+            if edge < 0 || rim_alpha(self.height, edge, y - self.y) < 0.5 {
+                return -1;
+            }
             if local < self.apps_width {
                 return local / self.stride;
-            }
-            if local < self.tray_start {
-                return -1;
             }
             let base = self.apps_width / self.stride;
             let offset = local - self.tray_start;
@@ -231,6 +257,14 @@ impl Layout {
             -1
         }
     }
+}
+
+// Same pixel centres for anti-aliasing and pointer hit-testing.
+fn rim_alpha(height: i32, edge: i32, y: i32) -> f32 {
+    let r = height as f32 * 0.5;
+    let dx = (r - edge as f32 - 0.5).max(0.);
+    let dy = r - y as f32 - 0.5;
+    (r + 0.5 - dx.hypot(dy)).clamp(0., 1.)
 }
 
 fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::SyncSender<isize>) {
@@ -291,6 +325,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut config = Config::default();
         let mut page = Page::default();
         let mut page_no = 0;
+        let mut pressed_control = None;
         let mut hover = -1;
         let mut since = Instant::now();
         let mut last = None;
@@ -301,6 +336,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut keyboard_check = Instant::now();
         paint::load_fonts();
         let mut clicked = None;
+        let mut bridge: Option<Instant> = None;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.hwnd == bar && msg.message == WM_CLOSE {
                 break;
@@ -328,6 +364,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 };
                 if next_screen != screen {
                     screen = next_screen;
+                    bridge = None;
                     peek.hide();
                     hover = -1;
                     page_no = 0;
@@ -347,11 +384,21 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     && pos.x < peek.rect.right
                     && pos.y >= peek.rect.top
                     && pos.y < layout.y;
-                let over = IsWindowVisible(bar) != 0
-                    && pos.x >= layout.x
-                    && pos.x < layout.x + layout.width
-                    && pos.y >= layout.y
-                    && pos.y < screen.top + sh;
+                // Allow crossing the transparent gap, but never leave the
+                // panels up indefinitely over an unrelated application.
+                let visible = IsWindowVisible(bar) != 0;
+                let over_panel = visible && layout.holds_open(pos);
+                if over_panel || reveal {
+                    bridge = Some(Instant::now());
+                }
+                let over = over_panel
+                    || (visible
+                        && expanded
+                        && pos.y >= layout.y
+                        && pos.y < screen.top + sh
+                        && pos.x >= layout.x
+                        && pos.x < layout.x + layout.width
+                        && bridge.is_some_and(|last| last.elapsed() < Duration::from_millis(350)));
                 if fg.is_null()
                     || (desktop && state.zen.load(Ordering::Acquire))
                     || (full && !reveal && !over && !on_card)
@@ -432,9 +479,10 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     || reveal
                     || on_card
                     || down.is_some();
-                let dpi = GetDpiForWindow(bar) as i32;
+                let dpi = (GetDpiForWindow(bar) as i32).max(96);
                 let current = Page::for_density(sw, dpi, items.len(), page_no, density);
                 if current != page {
+                    pressed_control = None;
                     page = current;
                     if page.start == 0 {
                         page_no = 0
@@ -454,6 +502,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     ctx.request_repaint();
                 }
                 if layout != next || IsWindowVisible(bar) == 0 {
+                    clicked = None;
                     peek.hide();
                     hover = -1;
                     layout = next;
@@ -539,6 +588,14 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
             }
             if expanded && msg.hwnd == bar && matches!(msg.message, WM_LBUTTONDOWN | WM_RBUTTONUP) {
                 let i = layout.hit(layout.x + x, layout.y + y);
+                // A release alone must never trigger a different control if
+                // Windows changed the layout between press and release.
+                pressed_control =
+                    if msg.message == WM_LBUTTONDOWN && i >= 0 && page.item(i).is_none() {
+                        Some((layout, i))
+                    } else {
+                        None
+                    };
                 if let Some(it) = page.item(i).and_then(|index| items.get(index)) {
                     peek.hide();
                     since = Instant::now();
@@ -586,6 +643,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     layout.x + msg.lParam as i16 as i32,
                     layout.y + (msg.lParam >> 16) as i16 as i32,
                 );
+                let control = pressed_control.take();
                 if let Some((source, key)) = down.take() {
                     if GetCapture() == bar {
                         ReleaseCapture();
@@ -603,6 +661,8 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     if page.item(i).is_none_or(|idx| items[idx].key != key) {
                         continue;
                     }
+                } else if control != Some((layout, i)) {
+                    continue;
                 }
                 if page.more && i == page.slots {
                     page_no = if page.end == items.len() {
@@ -722,6 +782,62 @@ mod tests {
                     }
                 }
                 assert_eq!(seen, (0..n).collect::<Vec<_>>());
+            }
+        }
+    }
+    #[test]
+    fn stress_split_panels() {
+        for (left, top, sw, sh) in [
+            (0, 0, 640, 480),
+            (0, -1200, 800, 1200),
+            (-1366, 90, 1366, 768),
+            (0, 0, 1920, 1080),
+            (1920, -500, 2560, 1440),
+            (-3840, -2160, 3840, 2160),
+            (0, 0, 5120, 1440),
+            (0, 0, 7680, 4320),
+        ] {
+            let screen = Screen {
+                left,
+                top,
+                width: sw,
+                height: sh,
+            };
+            for dpi in [96, 120, 144, 168, 192, 240, 288, 384] {
+                for density in [Density::Compact, Density::Standard, Density::Large] {
+                    for len in [0, 1, 6, 15, 30, 100, 511] {
+                        let page = Page::for_density(sw, dpi, len, 0, density);
+                        let l = screen
+                            .place(Layout::for_density(sw, sh, dpi, page.slots, true, density));
+                        assert!(l.x >= left + 12 && l.x + l.width <= left + sw - 12);
+                        assert!(l.y >= top && l.y + l.height < top + sh);
+                        assert!(l.unit >= 32 && l.unit <= l.stride);
+                        let y = l.y + l.height / 2;
+                        assert_eq!(l.hit(l.x, l.y), -1);
+                        assert_eq!(l.hit(l.x + l.width - 1, l.y), -1);
+                        assert!(!l.holds_open(POINT {
+                            x: l.x + (l.apps_width + l.tray_start) / 2,
+                            y
+                        }));
+                        assert!(l.tray_start >= l.apps_width + 12);
+                        for i in 0..=page.slots + 10 {
+                            let x = l.x + l.center(i);
+                            assert_eq!(l.hit(x, y), i);
+                            assert!(l.holds_open(POINT { x, y }));
+                        }
+                        for j in 0..10 {
+                            let (a, b) = tray_bounds(j, l.width - l.tray_start);
+                            assert!(b - a >= 24);
+                            for x in [a, b - 1] {
+                                assert_eq!(l.hit(l.x + l.tray_start + x, y), page.slots + 1 + j);
+                            }
+                        }
+                        let collapsed = screen
+                            .place(Layout::for_density(sw, sh, dpi, page.slots, false, density));
+                        assert!(collapsed.x >= left && collapsed.x + collapsed.width <= left + sw);
+                        assert_eq!(collapsed.y + collapsed.height, top + sh);
+                    }
+                }
             }
         }
     }

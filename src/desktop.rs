@@ -188,6 +188,136 @@ fn merge_shortcuts(entries: &mut Vec<Entry>) {
         Target::Window(_) => false,
     });
 }
+
+const STORE_PREFIX: &str = r"shell:AppsFolder\";
+pub fn store_id(path: &Path) -> Option<&str> {
+    let id = path.to_str()?.strip_prefix(STORE_PREFIX)?;
+    let (family, app) = id.split_once('!')?;
+    let (name, publisher) = family.rsplit_once('_')?;
+    let safe = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    };
+    (id.len() <= 128
+        && safe(name)
+        && publisher.len() == 13
+        && publisher.bytes().all(|b| b.is_ascii_alphanumeric())
+        && safe(app))
+    .then_some(id)
+}
+fn packaged_apps() -> windows::core::Result<Vec<Entry>> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{
+            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+            SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+        },
+    };
+    fn read_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        unsafe {
+            let raw = item.GetDisplayName(kind).ok()?;
+            let result = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0.cast()));
+            result
+        }
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let iter: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut one = [None];
+            iter.Next(&mut one, None)?;
+            let Some(item) = one[0].take() else {
+                break;
+            };
+            let Some(id) = read_name(&item, SIGDN_PARENTRELATIVEPARSING) else {
+                continue;
+            };
+            let path = PathBuf::from(format!("{STORE_PREFIX}{id}"));
+            if store_id(&path).is_none() {
+                continue;
+            }
+            if let Some(title) =
+                read_name(&item, SIGDN_NORMALDISPLAY).filter(|t| !t.trim().is_empty())
+            {
+                out.push(Entry {
+                    title,
+                    target: Target::Shortcut(path),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn menu_name(e: &Entry) -> String {
+    let name = crate::lang::caption(e, 0).trim().to_lowercase();
+    match name.as_str() {
+        "telegram desktop" => "telegram".into(),
+        "microsoft word" => "word".into(),
+        "microsoft excel" => "excel".into(),
+        "microsoft powerpoint" => "powerpoint".into(),
+        _ => name,
+    }
+}
+fn merge_packaged(
+    entries: &mut Vec<Entry>,
+    apps: Vec<Entry>,
+    mut ids: std::collections::HashSet<String>,
+) {
+    let mut names = entries
+        .iter()
+        .map(menu_name)
+        .collect::<std::collections::HashSet<_>>();
+    for app in apps {
+        if let Target::Shortcut(path) = &app.target
+            && store_id(path).is_some()
+            && ids.insert(path.to_string_lossy().to_ascii_lowercase())
+            && names.insert(menu_name(&app))
+        {
+            entries.push(app);
+        }
+    }
+    entries.sort_by_cached_key(|e| e.title.to_lowercase());
+}
+/// Called on the menu worker. No shell objects cross apartment boundaries.
+pub fn menu_programs(mut links: Vec<Entry>) -> Vec<Entry> {
+    let _apt = crate::native::Apartment::enter();
+    if let Ok(apps) = packaged_apps() {
+        let ids = links
+            .iter()
+            .filter_map(|e| match &e.target {
+                Target::Shortcut(path) => crate::native::packaged_target(path),
+                _ => None,
+            })
+            .collect();
+        merge_packaged(&mut links, apps, ids);
+    }
+    links
+}
+
+fn activate_store(id: &str) -> bool {
+    use windows::{
+        Win32::{
+            System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance},
+            UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager},
+        },
+        core::PCWSTR,
+    };
+    let _apt = crate::native::Apartment::enter();
+    let name: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    unsafe {
+        let Ok(manager): windows::core::Result<IApplicationActivationManager> =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+        else {
+            return false;
+        };
+        manager
+            .ActivateApplication(PCWSTR(name.as_ptr()), PCWSTR::null(), AO_NONE)
+            .is_ok()
+    }
+}
 pub fn open(target: &Target) -> bool {
     unsafe {
         match target {
@@ -202,6 +332,9 @@ pub fn open(target: &Target) -> bool {
                 SetForegroundWindow(h) != 0
             }
             Target::Shortcut(p) => {
+                if let Some(id) = store_id(p) {
+                    return activate_store(id);
+                }
                 let path: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
                 ShellExecuteW(
                     null_mut(),
@@ -258,6 +391,64 @@ pub fn notifications() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn store_identity_and_name_dedup() {
+        let entry = |title: &str, path: &str| Entry {
+            title: title.into(),
+            target: Target::Shortcut(path.into()),
+        };
+        let a = r"shell:AppsFolder\Test.Product_123456789abcd!App";
+        let b = r"shell:AppsFolder\Test.Product_123456789abcd!Other";
+        let c = r"shell:AppsFolder\Test.Product_123456789abcd!Third";
+        let mut links = vec![entry("Office", "a.lnk")];
+        merge_packaged(
+            &mut links,
+            vec![
+                entry("Renamed", a),
+                entry("office", b),
+                entry("New", c),
+                entry("Extra", c),
+            ],
+            [a.to_ascii_lowercase()].into(),
+        );
+        assert_eq!(links.len(), 2);
+        assert!(links.contains(&entry("New", c)));
+        assert!(links.contains(&entry("Office", "a.lnk")));
+        for bad in [
+            "shell:AppsFolder",
+            r"shell:AppsFolder\Test.Product_123456789abcd!foo\evil",
+            r"shell:AppsFolder\Test.Product_123456789abcd!foo!other",
+            r"shell:AppsFolder\Test.Product_123456789abcd!foo /arg",
+        ] {
+            assert!(store_id(Path::new(bad)).is_none());
+        }
+    }
+    #[test]
+    #[ignore = "Requires installed apps and the interactive Windows shell"]
+    fn live_apps_folder() {
+        let _apt = crate::native::Apartment::enter();
+        let apps = packaged_apps().unwrap();
+        println!("Packaged AppsFolder items: {}", apps.len());
+        assert!(!apps.is_empty());
+        let menu = menu_programs(programs());
+        let mut seen = std::collections::HashSet::new();
+        let mut icons = 0;
+        for e in menu {
+            if let Target::Shortcut(path) = e.target
+                && let Some(id) = store_id(&path)
+            {
+                assert!(seen.insert(id.to_ascii_lowercase()));
+                if icons < 3 && crate::native::icon(&path).is_some() {
+                    icons += 1;
+                }
+            }
+        }
+        println!(
+            "Store entries after merging: {}, sample icons: {icons}",
+            seen.len()
+        );
+        assert!(icons > 0);
+    }
     #[test]
     fn relative_shortcut_precedence() {
         let roots = program_roots();
