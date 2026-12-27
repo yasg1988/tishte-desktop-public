@@ -1,3 +1,4 @@
+mod folders;
 use super::*;
 use std::collections::HashMap;
 pub fn classic() -> bool {
@@ -185,6 +186,7 @@ pub struct Shell {
     player: bool,
     autohide: bool,
     only_pins: bool,
+    folders: folders::Folders,
     previews: HashMap<isize, native::Preview>,
     choice: usize,
     gallery: Option<usize>,
@@ -267,6 +269,7 @@ impl Shell {
         self.page = 0;
         self.win = false;
         self.only_pins = false;
+        self.folders.active = None;
     }
     pub fn new(ctx: &Context, demo: bool) -> Self {
         let tour = tour();
@@ -286,6 +289,7 @@ impl Shell {
             player: false,
             autohide: !tour && read("hide.txt") == "1",
             only_pins: false,
+            folders: folders::Folders::new(demo || tour),
             previews: HashMap::new(),
             choice,
             gallery: None,
@@ -509,6 +513,9 @@ impl Shell {
         }
         if pressed(Key::Escape) && self.gallery.is_some() {
             self.gallery = None;
+        } else if pressed(Key::Escape) && self.menu && self.folders.active.take().is_some() {
+            self.page = self.folders.parent;
+            app.query.clear();
         } else if pressed(Key::Escape) {
             if self.menu || self.player || self.zen {
                 self.menu = false;
@@ -606,6 +613,7 @@ impl Shell {
             self.zen = false;
             self.win = false;
             self.only_pins = false;
+            self.folders.active = None;
             app.query.clear();
             self.page = 0;
             app.focus = true;
@@ -842,6 +850,7 @@ impl Shell {
             let is_pin = |e: &Entry| matches!(&e.target,Target::Shortcut(path) if app.extra.pins.contains(path));
             entries.retain(|e| !is_pin(e));
             let mut base: Vec<_> = app.apps.iter().filter(|e| is_pin(e)).cloned().collect();
+            let pin_count = base.len();
             base.extend(entries);
             if base.is_empty() {
                 base = app.apps.clone()
@@ -850,7 +859,7 @@ impl Shell {
             let count = base.len().min(9).min(((w - 514.) / 64.).max(1.) as usize);
             let change_workspace = if let Some(bar) = &app.session.shelf {
                 bar.update(crate::shelf::Config {
-                    pins: base[..count].to_vec(),
+                    pins: base[..pin_count.max(9).min(base.len())].to_vec(),
                     language: app.language,
                     theme: k,
                     clear: self.clear,
@@ -912,7 +921,12 @@ impl Shell {
                     [0, 2, 1, 6][self.workspace],
                 );
             }
-            let theme = box_at(23., h - 87., 182., 50.);
+            let lift = if app.session.shelf.as_ref().is_some_and(|s| s.wide()) {
+                86.
+            } else {
+                0.
+            };
+            let theme = box_at(23., h - 87. - lift, 182., 50.);
             self.glass(&p, a, theme, 24);
             let title = format!(
                 "{}  {}   ›",
@@ -946,7 +960,7 @@ impl Shell {
                     pref(&theme_file(self.workspace), &saved(self.choice))
                 }
             }
-            let zen = box_at(w - 82., h - 88., 57., 53.);
+            let zen = box_at(w - 82., h - 88. - lift, 57., 53.);
             self.glass(&p, a, zen, 24);
             text(&p, zen.center(), "F9", 15., ink);
             if hit(ui, zen, "zen").clicked() {
@@ -957,7 +971,7 @@ impl Shell {
                 ctx.animate_bool_with_time(ui.id().with("menu-up"), false, 0.22);
             }
             if self.menu {
-                let width = 600f32.min(w - 20.);
+                let width = 824f32.min(w - 20.);
                 let left = ((w - width) * 0.5 - if w > 1060. { 36. } else { 0. }).max(0.);
                 let motion = if self.tour {
                     ((t % 4. - 1.05) * 4.).clamp(0., 1.)
@@ -967,7 +981,28 @@ impl Shell {
                 let y = (h - 550.).max(90.) + 32. * (1. - motion).powi(2);
                 let panel = box_at(left, y, width, 425.);
                 self.glass(&p, a, panel, 34);
-                text(&p, pos2(left + 82., y + 39.), "Тиште", 32., ink);
+                if let Some(id) = self.folders.active {
+                    let back = box_at(left + 16., y + 16., width - 390., 44.);
+                    text(
+                        &p,
+                        back.center(),
+                        &fitted(
+                            &p,
+                            &format!("‹   {}", self.folders.name(id, app.language)),
+                            22.,
+                            back.width(),
+                        ),
+                        22.,
+                        ink,
+                    );
+                    if hit(ui, back, "back-folder").clicked() {
+                        self.page = self.folders.parent;
+                        self.folders.active = None;
+                        app.query.clear();
+                    }
+                } else {
+                    text(&p, pos2(left + 82., y + 39.), "Тиште", 32., ink);
+                }
                 for (i, tab) in [l.apps, l.windows].iter().enumerate() {
                     let r = box_at(panel.right() - 367. + 174. * i as f32, y + 18., 169., 42.);
                     if self.win == (i == 1) {
@@ -977,6 +1012,7 @@ impl Shell {
                     if hit(ui, r, ("tab", i)).clicked() {
                         self.win = i == 1;
                         self.only_pins = false;
+                        self.folders.active = None;
                         self.page = 0;
                         app.query.clear();
                         app.focus = true;
@@ -1005,6 +1041,7 @@ impl Shell {
                     app.focus = false
                 }
                 if edit.changed() {
+                    self.folders.active = None;
                     self.page = 0
                 }
                 let mut items = if self.win {
@@ -1026,84 +1063,175 @@ impl Shell {
                         &app.query,
                     )
                 };
-                let pages = items.len().div_ceil(12).max(1);
+
+                let normal =
+                    !self.win && !self.only_pins && app.query.trim().is_empty() && !self.tour;
+                let tiles = normal && self.folders.view == 0 && self.folders.active.is_none();
+                let list = normal && self.folders.view == 2;
+                let expand = ctx.animate_bool_with_time(
+                    ui.id().with("folder-open"),
+                    normal && self.folders.active.is_some(),
+                    0.18,
+                );
+                let slide = if normal && self.folders.active.is_some() {
+                    12. * (1. - expand)
+                } else {
+                    0.
+                };
+                let demo = app.demo || self.tour;
+                if normal && let Some(id) = self.folders.active {
+                    items.retain(|e| self.folders.id(e) == id);
+                }
+                if list {
+                    items.sort_by_cached_key(|e| lang::caption(e, app.language).to_lowercase());
+                }
+                let groups = if tiles {
+                    self.folders.groups(&items)
+                } else {
+                    vec![]
+                };
+                let cols = if width < 710. { 3 } else { 4 };
+                let pages = if tiles {
+                    groups.len().div_ceil(cols)
+                } else {
+                    items.len().div_ceil(12)
+                }
+                .max(1);
                 self.page = self.page.min(pages - 1);
                 if items.is_empty() {
                     text(&p, panel.center(), l.empty, 18., ink)
                 }
-                if pressed(Key::Enter) && !items.is_empty() {
+                if !tiles && !Popup::is_any_open(&ctx) && pressed(Key::Enter) && !items.is_empty() {
                     open = Some(items[self.page * 12].target.clone());
                 }
                 let mut pin = None;
                 if items.is_empty() {
                     self.page = 0;
                 }
-                for (i, e) in items.drain(..).skip(self.page * 12).take(12).enumerate() {
-                    let rw = (width - 32.) / 6.;
-                    let r = box_at(
-                        left + 16. + rw * (i % 6) as f32,
-                        y + 141. + 110. * (i / 6) as f32,
-                        rw,
-                        98.,
-                    );
-                    let b = hit(ui, r, ("item", i));
-                    if b.hovered() {
-                        p.rect_filled(r, 16, Color32::from_white_alpha(53));
-                    }
-                    let mut live = false;
-                    if let Target::Window(id) = e.target
-                        && !app.demo
-                        && !self.tour
+                if tiles {
+                    let step = (width - 30.) / cols as f32;
+                    for (i, (id, apps)) in
+                        groups.iter().skip(self.page * cols).take(cols).enumerate()
                     {
-                        visible.push(id);
-                        if let std::collections::hash_map::Entry::Vacant(slot) =
-                            self.previews.entry(id)
-                            && let Some(thumb) = native::Preview::register(app.extra.hwnd, id)
+                        let r = box_at(left + 15. + i as f32 * step, y + 132., step, 224.);
+                        self.tile(ui, &p, r, *id, apps, app.language, ink, demo, &mut open);
+                    }
+                } else {
+                    for (i, e) in items.drain(..).skip(self.page * 12).take(12).enumerate() {
+                        let r = if list {
+                            let rw = (width - 32.) / 3.;
+                            box_at(
+                                left + 16. + rw * (i / 4) as f32,
+                                y + 132. + 55. * (i % 4) as f32,
+                                rw,
+                                52.,
+                            )
+                        } else {
+                            let rw = (width - 32.) / 6.;
+                            box_at(
+                                left + 16. + rw * (i % 6) as f32,
+                                y + 141. + slide + 110. * (i / 6) as f32,
+                                rw,
+                                98.,
+                            )
+                        };
+                        let b = if self.win {
+                            hit(ui, r, ("item", i))
+                        } else {
+                            folders::draggable(ui, r, ("item", i), folders::app_drag(e))
+                        };
+                        if !self.win
+                            && let Some(source) = b.dnd_release_payload::<folders::Drag>()
                         {
-                            slot.insert(thumb);
+                            self.folders.pair(&source, e);
+                            self.folders.save(demo);
+                            self.page = 0;
+                            self.only_pins = false;
+                            app.query.clear();
                         }
-                        if let Some(thumb) = self.previews.get(&id) {
-                            live = thumb.show(
-                                Rect::from_center_size(r.center() - vec2(0., 14.), vec2(84., 60.)),
-                                ctx.pixels_per_point(),
+                        if b.hovered() {
+                            p.rect_filled(r, 16, Color32::from_white_alpha(53));
+                        }
+                        if list {
+                            self.icon(
+                                &p,
+                                e,
+                                Rect::from_center_size(
+                                    r.left_center() + vec2(24., 0.),
+                                    Vec2::splat(34.),
+                                ),
+                            );
+                            p.text(
+                                r.left_center() + vec2(50., 0.),
+                                Align2::LEFT_CENTER,
+                                fitted(&p, lang::caption(e, app.language), 14., r.width() - 70.),
+                                FontId::proportional(14.),
+                                ink,
+                            );
+                        } else {
+                            let mut live = false;
+                            if let Target::Window(id) = e.target
+                                && !app.demo
+                                && !self.tour
+                            {
+                                visible.push(id);
+                                if let std::collections::hash_map::Entry::Vacant(slot) =
+                                    self.previews.entry(id)
+                                    && let Some(thumb) =
+                                        native::Preview::register(app.extra.hwnd, id)
+                                {
+                                    slot.insert(thumb);
+                                }
+                                if let Some(thumb) = self.previews.get(&id) {
+                                    live = thumb.show(
+                                        Rect::from_center_size(
+                                            r.center() - vec2(0., 14.),
+                                            vec2(84., 60.),
+                                        ),
+                                        ctx.pixels_per_point(),
+                                    );
+                                }
+                            }
+                            if !live {
+                                self.icon(
+                                    &p,
+                                    e,
+                                    Rect::from_center_size(
+                                        r.center() - vec2(0., 14.),
+                                        vec2(44., 44.),
+                                    ),
+                                );
+                            }
+                            let title = lang::caption(e, app.language);
+                            let role = lang::role(e, app.language);
+                            if !role.is_empty() {
+                                text(
+                                    &p.with_clip_rect(r),
+                                    r.center() + vec2(0., 35.),
+                                    &fitted(&p, role, 11., r.width() - 6.),
+                                    11.,
+                                    ink,
+                                );
+                            }
+                            text(
+                                &p.with_clip_rect(r),
+                                r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
+                                &fitted(&p, title, 13., r.width() - 6.),
+                                13.,
+                                ink,
                             );
                         }
-                    }
-                    if !live {
-                        self.icon(
-                            &p,
-                            e,
-                            Rect::from_center_size(r.center() - vec2(0., 14.), vec2(44., 44.)),
-                        );
-                    }
-                    let title = lang::caption(e, app.language);
-                    let role = lang::role(e, app.language);
-                    if !role.is_empty() {
-                        text(
-                            &p.with_clip_rect(r),
-                            r.center() + vec2(0., 35.),
-                            &fitted(&p, role, 11., r.width() - 6.),
-                            11.,
-                            ink,
-                        );
-                    }
-                    text(
-                        &p.with_clip_rect(r),
-                        r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
-                        &fitted(&p, title, 13., r.width() - 6.),
-                        13.,
-                        ink,
-                    );
-                    if is_pin(e) {
-                        text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
-                    }
-                    if b.secondary_clicked()
-                        && let Target::Shortcut(path) = &e.target
-                    {
-                        pin = Some(path.clone());
-                    }
-                    if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
-                        open = Some(e.target.clone())
+                        if is_pin(e) {
+                            text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
+                        }
+                        if b.secondary_clicked()
+                            && let Target::Shortcut(path) = &e.target
+                        {
+                            pin = Some(path.clone());
+                        }
+                        if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
+                            open = Some(e.target.clone())
+                        }
                     }
                 }
                 if let Some(path) = pin {
@@ -1115,6 +1243,7 @@ impl Shell {
                 }
                 if hit(ui, fav, "fav").clicked() {
                     self.only_pins = !self.only_pins;
+                    self.folders.active = None;
                     self.win = false;
                     self.page = 0;
                     app.query.clear();
@@ -1126,19 +1255,49 @@ impl Shell {
                     15.,
                     ink,
                 );
-                for j in 0..9 {
-                    let pt = pos2(mid - 99. + j as f32 * 9., y + 389.);
-                    let rad = [3., 5., 3.][j % 3];
-                    p.add(Shape::convex_polygon(
-                        vec![
-                            pt - vec2(0., rad),
-                            pt + vec2(rad, 0.),
-                            pt + vec2(0., rad),
-                            pt - vec2(rad, 0.),
-                        ],
-                        accent,
-                        Stroke::NONE,
-                    ));
+                if !self.win {
+                    for (i, label) in ["▣", "▦", "☰"].iter().enumerate() {
+                        let r = box_at(panel.center().x - 78. + i as f32 * 46., y + 369., 42., 40.);
+                        if i == self.folders.view && normal {
+                            p.rect_filled(r, 15, Color32::from_white_alpha(60));
+                        }
+                        let n = if i == 2 { 3 } else { 2 };
+                        let m = if i == 1 { 3 } else { n };
+                        for j in 0..n {
+                            for k in 0..if i == 2 { 1 } else { m } {
+                                let x = r.center().x
+                                    + if i == 2 {
+                                        0.
+                                    } else {
+                                        (k as f32 - (m - 1) as f32 / 2.) * 9.
+                                    };
+                                let pt =
+                                    pos2(x, r.center().y + (j as f32 - (n - 1) as f32 / 2.) * 8.);
+                                p.rect_filled(
+                                    Rect::from_center_size(
+                                        pt,
+                                        if i == 2 {
+                                            vec2(21., 2.)
+                                        } else if i == 0 {
+                                            Vec2::splat(7.)
+                                        } else {
+                                            Vec2::splat(4.)
+                                        },
+                                    ),
+                                    2,
+                                    ink,
+                                );
+                            }
+                        }
+                        if hit(ui, r, ("view", label)).clicked() {
+                            self.folders.active = None;
+                            self.folders.view = i;
+                            self.folders.save(demo);
+                            self.only_pins = false;
+                            app.query.clear();
+                            self.page = 0;
+                        }
+                    }
                 }
                 text(
                     &p,
@@ -1150,11 +1309,31 @@ impl Shell {
                 for (i, s) in ["‹", "›"].iter().enumerate() {
                     let r = box_at(panel.right() - 194. + 130. * i as f32, y + 368., 42., 40.);
                     text(&p, r.center(), s, 27., ink);
-                    if hit(ui, r, ("page", i)).clicked() {
+                    let turn = hit(ui, r, ("page", i));
+                    if tiles
+                        && pages > 1
+                        && turn.contains_pointer()
+                        && DragAndDrop::has_payload_of_type::<folders::Drag>(&ctx)
+                        && ctx.input(|i| i.pointer.is_decidedly_dragging())
+                    {
+                        let id = turn.id.with("dwell");
+                        let now = ctx.input(|i| i.time);
+                        let due =
+                            ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now + 0.65));
+                        if now > due {
+                            self.page = (self.page + if i == 0 { pages - 1 } else { 1 }) % pages;
+                            ctx.data_mut(|d| d.insert_temp(id, now + 0.85));
+                        }
+                        ctx.request_repaint();
+                    } else {
+                        ctx.data_mut(|d| d.remove::<f64>(turn.id.with("dwell")));
+                    }
+                    if turn.clicked() {
                         self.page = (self.page + if i == 0 { pages - 1 } else { 1 }) % pages
                     }
                 }
                 if ctx.input(|i| i.pointer.primary_clicked())
+                    && !Popup::is_any_open(&ctx)
                     && !panel.contains(pointer)
                     && !button.contains(pointer)
                     && !lang.contains(pointer)
@@ -1314,6 +1493,7 @@ mod tests {
         app.language = 0;
         let mut shell = app.shell.take().unwrap();
         shell.start_menu();
+        shell.folders.view = 1;
         let pos = pos2(1048., 47.);
         let render = |app: &mut Panel, shell: &mut Shell, events: Vec<Event>| {
             ctx.run(
@@ -1363,6 +1543,59 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn folder_view_and_search() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        shell.start_menu();
+        app.apps = ["Word", "Excel", "Chrome"]
+            .into_iter()
+            .map(|n| Entry {
+                title: n.into(),
+                target: Target::Shortcut(n.into()),
+            })
+            .collect();
+        let render = |app: &mut Panel, shell: &mut Shell| {
+            let f = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ctx, |ui| shell.draw(app, ui));
+                },
+            );
+            f.shapes
+                .into_iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = s.shape {
+                        Some(t.galley.text().to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for i in 0..4 {
+            app.language = i;
+            let labels = render(&mut app, &mut shell);
+            assert!(
+                labels.contains(&format!("{}  ·  2", shell.folders.name(0, i))),
+                "{labels:?}"
+            );
+        }
+        app.language = 0;
+        shell.folders.active = Some(0);
+        let names = render(&mut app, &mut shell);
+        assert!(names.contains(&"Word".to_owned()));
+        assert!(!names.contains(&"Chrome".to_owned()));
+        app.query = "chrome".into();
+        assert!(render(&mut app, &mut shell).contains(&"Chrome".to_owned()));
     }
     #[test]
     fn seasons() {

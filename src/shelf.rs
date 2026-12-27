@@ -42,6 +42,7 @@ struct Shared {
     start: AtomicBool,
     workspace: AtomicBool,
     zen: AtomicBool,
+    wide: AtomicBool,
     config: Mutex<Config>,
 }
 pub struct Shelf {
@@ -61,6 +62,9 @@ impl Shelf {
             hwnd: rx.recv_timeout(Duration::from_secs(3)).ok()?,
             shared,
         })
+    }
+    pub fn wide(&self) -> bool {
+        self.shared.wide.load(Ordering::Acquire)
     }
     pub fn update(&self, c: Config) {
         let mut last = self.shared.config.lock().unwrap();
@@ -97,10 +101,34 @@ struct Layout {
     height: i32,
     unit: i32,
 }
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+struct Page {
+    start: usize,
+    end: usize,
+    more: bool,
+    slots: i32,
+}
+impl Page {
+    fn new(sw: i32, dpi: i32, len: usize, index: usize) -> Self {
+        let capacity = ((sw - 24) / (dpi.max(96) * 3 / 8) - 4).max(2) as usize;
+        let more = len > capacity;
+        let size = capacity - usize::from(more);
+        let start = (index % len.div_ceil(size).max(1)) * size;
+        Self {
+            start,
+            slots: capacity.min(len) as i32,
+            end: (start + size).min(len),
+            more,
+        }
+    }
+    fn item(self, i: i32) -> Option<usize> {
+        (i > 0 && i as usize <= self.end - self.start).then(|| self.start + (i - 1) as usize)
+    }
+}
 impl Layout {
     fn new(sw: i32, sh: i32, dpi: i32, count: i32, expanded: bool) -> Self {
         let scale = dpi.max(96).min((sw / 13).max(48));
-        let available = if sw >= 1000 { sw - 440 } else { sw - 24 };
+        let available = sw - 24;
         let unit = (scale * 2 / 3).min(available / (count + 4)).max(1);
         let height = unit * 5 / 4;
         let width = if expanded {
@@ -176,6 +204,8 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut items: Vec<Item> = vec![];
         let mut layout = Layout::default();
         let mut config = Config::default();
+        let mut page = Page::default();
+        let mut page_no = 0;
         let mut hover = -1;
         let mut since = Instant::now();
         let mut last = None;
@@ -242,23 +272,46 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     }
                 }
                 if refresh {
-                    let old = items.get((hover - 1) as usize).map(|v| v.key.clone());
+                    let old = page
+                        .item(hover)
+                        .and_then(|idx| items.get(idx))
+                        .map(|v| v.key.clone());
                     items::refresh(&mut items, &config.pins);
-                    if old.as_ref() != items.get((hover - 1) as usize).map(|v| &v.key) {
+                    if old.as_ref()
+                        != page
+                            .item(hover)
+                            .and_then(|idx| items.get(idx))
+                            .map(|v| &v.key)
+                    {
                         peek.hide();
                         hover = -1;
                     }
-                    if let Some(item) = items.get((peek.index - 1) as usize) {
+                    if let Some(item) = page.item(peek.index).and_then(|idx| items.get(idx)) {
                         peek.sync(item);
                     }
                     dirty = true;
                     last = Some(Instant::now());
                 }
                 expanded = (desktop && (!config.hide || config.menu)) || over || reveal || on_card;
-                let limit =
-                    ((if sw >= 1000 { sw - 440 } else { sw - 24 }) / 40 - 4).max(1) as usize;
-                let count = items.len().min(limit) as i32;
-                let next = Layout::new(sw, sh, GetDpiForWindow(root) as i32, count, expanded);
+                let dpi = GetDpiForWindow(root) as i32;
+                let current = Page::new(sw, dpi, items.len(), page_no);
+                if current != page {
+                    page = current;
+                    if page.start == 0 {
+                        page_no = 0
+                    }
+                    peek.hide();
+                    hover = -1;
+                    clicked = None;
+                    dirty = true;
+                }
+                let count = (page.end - page.start) as i32;
+                let slots = page.slots;
+                let next = Layout::new(sw, sh, dpi, slots, expanded);
+                let wide = Layout::new(sw, sh, dpi, slots, true).x < 220 * dpi / 96;
+                if state.wide.swap(wide, Ordering::AcqRel) != wide {
+                    ctx.request_repaint();
+                }
                 if layout != next || IsWindowVisible(bar) == 0 {
                     peek.hide();
                     hover = -1;
@@ -305,7 +358,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     peek.show(
                         layout,
                         hover,
-                        &items[(hover - 1) as usize],
+                        &items[page.start + (hover - 1) as usize],
                         sw,
                         config.language,
                     );
@@ -315,7 +368,8 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     && !(paint::Face {
                         layout,
                         hover,
-                        items: &items[..count as usize],
+                        items: &items[page.start..page.end],
+                        more: page.more,
                         logo: &logo,
                         config: &config,
                         expanded,
@@ -347,7 +401,18 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     layout.x + msg.lParam as i16 as i32,
                     layout.y + (msg.lParam >> 16) as i16 as i32,
                 );
-                if let Some(item) = items.get((i - 1) as usize)
+                if page.more && i == page.slots {
+                    page_no = if page.end == items.len() {
+                        0
+                    } else {
+                        page_no + 1
+                    };
+                    peek.hide();
+                    hover = -1;
+                    clicked = None;
+                    continue;
+                }
+                if let Some(item) = page.item(i).and_then(|idx| items.get(idx))
                     && item.windows.len() > 1
                     && i <= layout.width / layout.unit - 4
                 {
@@ -383,8 +448,8 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     desktop::notifications()
                 } else if i == count + 3 {
                     PostMessageW(root, WM_CLOSE, 0, 0);
-                } else if i > 0 && i <= count {
-                    desktop::open(&items[(i - 1) as usize].targets()[0].target);
+                } else if page.item(i).is_some() {
+                    desktop::open(&items[page.start + (i - 1) as usize].targets()[0].target);
                 }
                 continue;
             }
@@ -414,13 +479,35 @@ mod tests {
         ] {
             for count in [1, 9, 15, 25] {
                 let l = Layout::new(sw, sh, dpi, count, true);
-                assert!(l.x >= 220 && l.y + l.height < sh);
+                assert!(l.x >= 12 && l.y + l.height < sh);
                 assert_eq!(l.hit(l.x - 1, l.y), -1);
                 assert_eq!(l.hit(l.x + l.width, l.y), -1);
                 assert_eq!(l.hit(l.x, l.y + l.height), -1);
                 for i in 0..count + 4 {
                     assert_eq!(l.hit(l.x + i * l.unit + l.unit / 2, l.y + l.height / 2), i);
                 }
+            }
+        }
+    }
+    #[test]
+    fn paging() {
+        for (sw, dpi) in [(800, 96), (1280, 96), (1920, 96), (2560, 144), (3840, 192)] {
+            for n in 0..150 {
+                let mut seen = vec![];
+                for j in 0..=n {
+                    let p = Page::new(sw, dpi, n, j);
+                    let size = (p.end - p.start) as i32;
+                    let l = Layout::new(sw, 1080, dpi, p.slots, true);
+                    assert!(l.x >= 12 && l.unit >= dpi * 3 / 8);
+                    assert_eq!(p.item(0), None);
+                    assert_eq!(p.item(size + 1), None);
+                    seen.extend((1..=size).map(|i| p.item(i).unwrap()));
+                    if p.end == n {
+                        assert_eq!(Page::new(sw, dpi, n, j + 1).start, 0);
+                        break;
+                    }
+                }
+                assert_eq!(seen, (0..n).collect::<Vec<_>>());
             }
         }
     }

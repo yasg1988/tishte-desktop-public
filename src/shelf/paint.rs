@@ -35,6 +35,7 @@ pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
 pub(super) struct Face<'a> {
     pub layout: Layout,
     pub hover: i32,
+    pub more: bool,
     pub items: &'a [Item],
     pub logo: &'a items::Art,
     pub config: &'a Config,
@@ -118,7 +119,7 @@ impl Face<'_> {
                 }
             }
             let dot = CreateSolidBrush(accent);
-            let count = self.items.len() as i32;
+            let count = w / u - 4;
             if !self.expanded {
                 let line = RECT {
                     left: w / 2 - u / 2,
@@ -161,6 +162,10 @@ impl Face<'_> {
                         };
                         FillRect(dc, &mark, dot);
                     }
+                } else if self.more && i == count {
+                    text.push('…')
+                } else if i <= count {
+                    continue;
                 } else if i == count + 1 {
                     text = format!("{:02}", self.config.workspace + 1)
                 } else if i == count + 2 {

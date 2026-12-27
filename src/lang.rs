@@ -111,30 +111,6 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn languages() {
-        for (i, l) in LANGS.iter().enumerate() {
-            assert_eq!(index(l.code), i);
-            for t in [
-                l.pins, l.widgets, l.bar, l.name, l.search, l.windows, l.apps, l.empty, l.open,
-                l.close, l.music, l.error,
-            ] {
-                assert!(!t.is_empty());
-            }
-        }
-        assert_eq!(index("other"), 0);
-    }
-    #[test]
-    fn national_letters() {
-        assert_eq!(fold("Кӹчӓлмӓш"), "кычалмаш");
-        assert_eq!(fold("Тӱҥ"), "тун");
-        assert_eq!(fold("Тәрәзә"), "тараза");
-    }
-}
-
 use crate::desktop::{Entry, Target};
 
 pub fn weekday(day: u16, lang: usize) -> &'static str {
@@ -251,5 +227,29 @@ pub fn tooltip(e: &Entry, l: usize) -> String {
         name.to_owned()
     } else {
         format!("{name} · {detail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn languages() {
+        for (i, l) in LANGS.iter().enumerate() {
+            assert_eq!(index(l.code), i);
+            for t in [
+                l.pins, l.widgets, l.bar, l.name, l.search, l.windows, l.apps, l.empty, l.open,
+                l.close, l.music, l.error,
+            ] {
+                assert!(!t.is_empty());
+            }
+        }
+        assert_eq!(index("other"), 0);
+    }
+    #[test]
+    fn national_letters() {
+        assert_eq!(fold("Кӹчӓлмӓш"), "кычалмаш");
+        assert_eq!(fold("Тӱҥ"), "тун");
+        assert_eq!(fold("Тәрәзә"), "тараза");
     }
 }
