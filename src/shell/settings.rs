@@ -236,7 +236,7 @@ impl Shell {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(t(["Тема", "Теме", "Тема", "Тема"]));
                 for (i, name) in [
-                    "Авто",
+                    t(["Авто", "Автоматла", "Автоматла", "Автоматик"]),
                     t(["Светлая", "Волгыдо", "Валгыды", "Якты"]),
                     t(["Тёмная", "Пычкемыш", "Пычкемӹш", "Караңгы"]),
                 ]
@@ -251,7 +251,7 @@ impl Shell {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(LANGS[l].bar);
                 for (i, name) in [
-                    t(["Обычная", "Тыглай", "Обычный", "Гадәти"]),
+                    t(["Обычная", "Тыглай", "Тыглай", "Гадәти"]),
                     t(["Компактная", "Изирак", "Изирӓк", "Җыйнак"]),
                     t(["Крупная", "Кугурак", "Кугурак", "Эре"]),
                 ]
@@ -310,8 +310,8 @@ impl Shell {
                     &mut self.autohide,
                     t([
                         "Скрывать панель автоматически",
-                        "Панельым шылташ",
-                        "Панельӹм шылташ",
+                        "Панельым автоматла шылташ",
+                        "Панельӹм автоматла шылташ",
                         "Панельне автоматик яшерү",
                     ]),
                 )
@@ -352,8 +352,8 @@ impl Shell {
                 if s.alt && s.status != 3 && !app.extra.hotkey.as_ref().is_some_and(|k| k.alt) {
                     ui.label(t([
                         "Alt + Space занято",
-                        "Alt + Space чолга",
-                        "Alt + Space занято",
+                        "Alt + Space эрыкан огыл",
+                        "Alt + Space эрӹкӓн агыл",
                         "Alt + Space буш түгел",
                     ]));
                 }
@@ -385,7 +385,12 @@ impl Shell {
                         s.confirm = !s.confirm;
                     }
                     if ui
-                        .button(t(["Папка настроек", "Папке", "Папка", "Көйләүләр папкасы"]))
+                        .button(t([
+                            "Папка настроек",
+                            "Келыштарымаш папке",
+                            "Келӹштӓрӹмӓш папка",
+                            "Көйләүләр папкасы",
+                        ]))
                         .clicked()
                         && let Some(p) = preference().and_then(|p| p.parent().map(PathBuf::from))
                     {
@@ -413,7 +418,12 @@ impl Shell {
                 }
                 match s.status {
                     1 => {
-                        ui.label("✓ backup.json");
+                        ui.label(t([
+                            "✓ Копия сохранена",
+                            "✓ Копий аралалтеш",
+                            "✓ Копи аралалтеш",
+                            "✓ Күчермә сакланды",
+                        ]));
                     }
                     2 => {
                         ui.label(LANGS[l].error);
@@ -466,10 +476,24 @@ impl Shell {
                         }
                         State::Checking | State::Downloading => {
                             ui.spinner();
+                            ui.label(if matches!(s.up.state, State::Checking) {
+                                t([
+                                    "Проверка обновлений",
+                                    "У версийым тергымаш",
+                                    "У версим тергӹмӓш",
+                                    "Яңартулар тикшерелә",
+                                ])
+                            } else {
+                                t(["Загрузка", "Тултарымаш", "Тылтарымаш", "Йөкләү"])
+                            });
                         }
                         State::Available(r) => {
                             if ui
-                                .button(format!("↓  {}  ·  Tishte-Setup.exe", r.tag))
+                                .button(format!(
+                                    "↓  {}  ·  {}",
+                                    t(["Скачать", "Тултараш", "Тылтараш", "Йөкләргә"]),
+                                    r.tag
+                                ))
                                 .clicked()
                             {
                                 s.up.start(Some(r.clone()), ctx);
@@ -479,8 +503,8 @@ impl Shell {
                             if ui
                                 .button(t([
                                     "Закрыть Тиште и открыть установщик",
-                                    "Тиштем петырен установщикым почаш",
-                                    "Тиштем петӹрен установщикым пачаш",
+                                    "Тиштем петырен шындыше программым почаш",
+                                    "Тиштем питӹрен шындышы программым пачаш",
                                     "Тиштене ябып урнаштыруны башлау",
                                 ]))
                                 .clicked()
@@ -517,6 +541,69 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_language_updates_settings_and_transient_messages() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        shell.settings.show = true;
+        shell.settings.alt = true;
+        shell.settings.up.state = State::Checking;
+        app.extra.hotkey = None;
+        for (language, expected) in [
+            [
+                "Авто",
+                "Обычная",
+                "Alt + Space занято",
+                "Проверка обновлений",
+            ],
+            [
+                "Автоматла",
+                "Тыглай",
+                "Alt + Space эрыкан огыл",
+                "У версийым тергымаш",
+            ],
+            [
+                "Автоматла",
+                "Тыглай",
+                "Alt + Space эрӹкӓн агыл",
+                "У версим тергӹмӓш",
+            ],
+            [
+                "Автоматик",
+                "Гадәти",
+                "Alt + Space буш түгел",
+                "Яңартулар тикшерелә",
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.language = language;
+            let mut render = || {
+                ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920., 1440.))),
+                        ..Default::default()
+                    },
+                    |ctx| shell.preferences(&mut app, ctx),
+                )
+            };
+            render();
+            let frame = render();
+            for text in expected {
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text)),
+                    "missing settings label {text}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn zoom_keeps_start_and_controls_on_screen() {
         for (w, h) in [

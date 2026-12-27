@@ -50,6 +50,36 @@ const NAMES: [&str; 50] = [
     "Илеть",
     "Табашинское",
 ];
+// Preserve the original proper name if we do not have a local form.
+pub(crate) fn place(index: usize, language: usize) -> &'static str {
+    match NAMES[index] {
+        "Волга" => ["Волга", "Юл", "Йыл", "Идел"][language],
+        "Козьмодемьянск" => {
+            ["Козьмодемьянск", "Чыкма", "Цикмӓ", "Козьмодемьянск"][language]
+        }
+        "М. Кокшага" => {
+            ["М. Кокшага", "Изи Какшан", "М. Кокшага", "Кече Кокшага"][language]
+        }
+        "Б. Кокшага" => {
+            ["Б. Кокшага", "Кугу Какшан", "Б. Кокшага", "Зур Кокшага"][language]
+        }
+        "Илеть" => ["Илеть", "Илет", "Илеть", "Илләт"][language],
+        name => name,
+    }
+}
+#[test]
+fn all_landscape_labels_follow_the_selected_language() {
+    for (i, name) in NAMES.iter().enumerate() {
+        assert_eq!(place(i, 0), *name);
+        for lang in 0..4 {
+            assert!(!place(i, lang).trim().is_empty());
+        }
+    }
+    assert_eq!(
+        [0, 1, 2, 3].map(|lang| place(15, lang)),
+        ["Волга", "Юл", "Йыл", "Идел"]
+    );
+}
 const THEMES: [Images; 50] = [
     theme!(0),
     theme!(1),

@@ -9,6 +9,96 @@ use std::{
 };
 const MAX: usize = 50_000;
 const TITLE: [&str; 4] = ["Файлы", "Файл-влак", "Файлвлӓ", "Файллар"];
+// Only translate Windows profile locations. Paths, user folders and filenames stay literal.
+const PLACES: &[(&str, [&str; 4])] = &[
+    (
+        "Desktop",
+        ["Рабочий стол", "Паша ӱстел", "Пӓшӓ ӹстел", "Эш өстәле"],
+    ),
+    (
+        "Documents",
+        ["Документы", "Документ-влак", "Документвлӓ", "Документлар"],
+    ),
+    ("Downloads", ["Загрузки", "Пуртымо", "Пуртымы", "Йөкләүләр"]),
+    (
+        "Pictures",
+        ["Изображения", "Сурет-влак", "Сӱретвлӓ", "Рәсемнәр"],
+    ),
+    ("Music", ["Музыка", "Муро", "Мыры", "Музыка"]),
+    ("Videos", ["Видео", "Видео-влак", "Видеовлӓ", "Видеолар"]),
+    (
+        "Favorites",
+        ["Избранное", "Келшыше", "Келшӹшӹ", "Сайланган"],
+    ),
+    (
+        "Searches",
+        ["Поиски", "Кычалмаш-влак", "Кӹчӓлмӓшвлӓ", "Эзләүләр"],
+    ),
+    (
+        "Links",
+        ["Ссылки", "Сылтеме-влак", "Сылтэмӹвлӓ", "Сылтамалар"],
+    ),
+];
+fn place_label(home: &Path, path: &Path, lang: usize) -> Option<&'static str> {
+    if path == home {
+        return Some(["Главная", "Тӱҥ", "Тӹнг", "Баш бит"][lang]);
+    }
+    if path.parent()? != home {
+        return None;
+    }
+    let leaf = path.file_name()?.to_str()?;
+    PLACES
+        .iter()
+        .find(|(name, _)| leaf.eq_ignore_ascii_case(name))
+        .map(|(_, labels)| labels[lang])
+}
+fn tab_label<'a>(home: &Path, path: &'a Path, lang: usize) -> std::borrow::Cow<'a, str> {
+    place_label(home, path, lang)
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        })
+}
+
+fn status_label(status: &io::Result<()>, lang: usize) -> String {
+    use io::ErrorKind::*;
+    let Err(e) = status else {
+        return ["Готово", "Ямде", "Ямды", "Әзер"][lang].into();
+    };
+    let label = match e.kind() {
+        AlreadyExists => ["Имя занято", "Лӱм уло", "Лӹм улы", "Исем кулланыла"],
+        PermissionDenied => [
+            "Нет доступа",
+            "Кучылташ ок яра",
+            "Кычылташ ак яра",
+            "Рөхсәт юк",
+        ],
+        NotFound => [
+            "Файл или папка не найдены",
+            "Файл але папке мумо огыл",
+            "Файл ӓли папка мӱлдӹ",
+            "Файл яки папка табылмады",
+        ],
+        StorageFull => [
+            "Нет места на диске",
+            "Дискыште вер уке",
+            "Дискӹштӹ вер уке",
+            "Дискта урын юк",
+        ],
+        _ => [
+            "Ошибка операции",
+            "Пашаште йоҥылыш",
+            "Пӓшӓштӹ ялгыш",
+            "Гамәлне үтәп булмады",
+        ],
+    }[lang];
+    match e.raw_os_error() {
+        Some(code) => format!("{label} ({code})"),
+        None => label.into(),
+    }
+}
 struct Row {
     path: PathBuf,
     label: String,
@@ -49,13 +139,13 @@ fn valid(p: &Path) -> bool {
 }
 fn size(n: u64) -> String {
     if n < 1024 {
-        format!("{n} B")
+        format!("{n} Б")
     } else if n < 1048576 {
-        format!("{:.1} KiB", n as f64 / 1024.)
+        format!("{:.1} КиБ", n as f64 / 1024.).replace('.', ",")
     } else if n < 1073741824 {
-        format!("{:.1} MiB", n as f64 / 1048576.)
+        format!("{:.1} МиБ", n as f64 / 1048576.).replace('.', ",")
     } else {
-        format!("{:.2} GiB", n as f64 / 1073741824.)
+        format!("{:.2} ГиБ", n as f64 / 1073741824.).replace('.', ",")
     }
 }
 #[derive(Default)]
@@ -70,6 +160,7 @@ struct Tab {
     reader: Option<Receiver<io::Result<Vec<Row>>>>,
     failed: bool,
     sort: usize,
+    lang: usize,
     rev: bool,
     scroll: bool,
 }
@@ -98,7 +189,8 @@ impl Tab {
             ctx.request_repaint();
         });
     }
-    fn refresh(&mut self) {
+    fn refresh(&mut self, home: &Path, lang: usize) {
+        self.lang = lang;
         let filter = if namefilter::has_ext_word(&self.query) {
             namefilter::parse(&self.query)
         } else {
@@ -112,7 +204,13 @@ impl Tab {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.lower.contains(&term) && filter.ext_ok(&r.label))
+            .filter(|(_, r)| {
+                (r.lower.contains(&term)
+                    || (r.dir
+                        && place_label(home, &r.path, lang)
+                            .is_some_and(|s| s.to_lowercase().contains(&term))))
+                    && filter.ext_ok(&r.label)
+            })
             .map(|(i, _)| i)
             .collect();
         self.shown.sort_unstable_by(|&i, &j| {
@@ -129,12 +227,12 @@ impl Tab {
         });
         self.scroll = true;
     }
-    fn poll(&mut self) {
+    fn poll(&mut self, home: &Path, lang: usize) {
         if let Some(rx) = &self.reader {
             match rx.try_recv() {
                 Ok(Ok(rows)) => {
                     self.rows = rows;
-                    self.refresh();
+                    self.refresh(home, lang);
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
                 _ => self.failed = true,
@@ -151,7 +249,7 @@ pub(super) struct Browser {
     pins: Vec<PathBuf>,
     dark: bool,
     job: Option<Receiver<io::Result<PathBuf>>>,
-    status: String,
+    status: Option<io::Result<()>>,
     folder: Option<String>,
 }
 impl Browser {
@@ -203,20 +301,13 @@ impl Browser {
             && let Ok(result) = rx.try_recv()
         {
             self.job = None;
-            self.status = match result {
-                Ok(dest) => {
-                    for tab in &mut self.tabs {
-                        if tab.path == dest {
-                            tab.go(dest.clone(), false, ctx);
-                        }
+            self.status = Some(result.map(|dest| {
+                for tab in &mut self.tabs {
+                    if tab.path == dest {
+                        tab.go(dest.clone(), false, ctx);
                     }
-                    t(["Готово", "Ямде", "Ямды", "Әзер"]).into()
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    t(["Имя занято", "Лӱм уло", "Лӹм улы", "Исем кулланыла"]).into()
-                }
-                Err(e) => e.to_string(),
-            };
+            }));
         }
         let writable = !demo && self.job.is_none();
         let mut action = None;
@@ -251,11 +342,7 @@ impl Browser {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (i, tab) in self.tabs.iter().enumerate() {
-                                let title = tab
-                                    .path
-                                    .file_name()
-                                    .unwrap_or(tab.path.as_os_str())
-                                    .to_string_lossy();
+                                let title = tab_label(&home, &tab.path, l);
                                 if ui
                                     .selectable_label(
                                         i == self.active,
@@ -289,7 +376,10 @@ impl Browser {
                     .map(|tab| tab.path.clone())
                     .collect();
                 let tab = &mut self.tabs[self.active];
-                tab.poll();
+                tab.poll(&home, l);
+                if tab.lang != l {
+                    tab.refresh(&home, l);
+                }
                 let mut target = None;
                 ui.add_enabled_ui(tab.reader.is_none(), |ui| {
                     ui.horizontal(|ui| {
@@ -384,55 +474,13 @@ impl Browser {
                                             target = Some(p);
                                         }
                                     };
-                                    place(
-                                        ui,
-                                        home.clone(),
-                                        t(["Главная", "Тӱҥ", "Тӹнг", "Баш бит"]),
-                                    );
-                                    for (folder, label) in [
-                                        (
-                                            "Desktop",
-                                            t([
-                                                "Рабочий стол",
-                                                "Паша ӱстел",
-                                                "Пӓшӓ ӹстел",
-                                                "Эш өстәле",
-                                            ]),
-                                        ),
-                                        (
-                                            "Documents",
-                                            t([
-                                                "Документы",
-                                                "Документ-влак",
-                                                "Документвлӓ",
-                                                "Документлар",
-                                            ]),
-                                        ),
-                                        (
-                                            "Downloads",
-                                            t(["Загрузки", "Пуртымо", "Пуртымы", "Йөкләүләр"]),
-                                        ),
-                                        (
-                                            "Pictures",
-                                            t([
-                                                "Изображения",
-                                                "Сӱрет-влак",
-                                                "Сӹретвлӓ",
-                                                "Рәсемнәр",
-                                            ]),
-                                        ),
-                                    ] {
-                                        place(ui, home.join(folder), label);
+                                    place(ui,home.clone(),&tab_label(&home,&home,l));
+                                    for (folder, labels) in &PLACES[..4] {
+                                        place(ui,home.join(folder),labels[l]);
                                     }
                                     ui.separator();
                                     for p in &self.pins {
-                                        place(
-                                            ui,
-                                            p.clone(),
-                                            &p.file_name()
-                                                .unwrap_or(p.as_os_str())
-                                                .to_string_lossy(),
-                                        );
+                                        place(ui,p.clone(),&tab_label(&home,p,l));
                                     }
                                     let drives = unsafe {
                                         windows_sys::Win32::Storage::FileSystem::GetLogicalDrives()
@@ -457,16 +505,21 @@ impl Browser {
                                     if ui
                                         .add(
                                             TextEdit::singleline(&mut tab.query)
-                                                .hint_text("ext:pdf,docx    ·    -ext:lnk")
+                                                .hint_text(t([
+                                                    "Поиск файлов · ext:pdf,docx · -ext:lnk",
+                                                    "Файлым кычалаш · ext:pdf,docx · -ext:lnk",
+                                                    "Файлӹм кӹчӓлӓш · ext:pdf,docx · -ext:lnk",
+                                                    "Файл эзләү · ext:pdf,docx · -ext:lnk",
+                                                ]))
                                                 .desired_width(rw - 44.),
                                         )
                                         .changed()
                                     {
-                                        tab.refresh();
+                                        tab.refresh(&home, l);
                                     }
                                     if ui.button("×").clicked() {
                                         tab.query.clear();
-                                        tab.refresh();
+                                        tab.refresh(&home, l);
                                     }
                                 });
                                 ui.horizontal_wrapped(|ui| {
@@ -497,7 +550,7 @@ impl Browser {
                                         {
                                             tab.rev = tab.sort == i && !tab.rev;
                                             tab.sort = i;
-                                            tab.refresh();
+                                            tab.refresh(&home, l);
                                         }
                                     }
                                     ui.label(format!(
@@ -523,6 +576,12 @@ impl Browser {
                                 scroll.show_rows(ui, 30., tab.shown.len(), |ui, range| {
                                     for n in range {
                                         let entry = &tab.rows[tab.shown[n]];
+                                        let label = if entry.dir {
+                                            place_label(&home, &entry.path, l)
+                                                .unwrap_or(&entry.label)
+                                        } else {
+                                            &entry.label
+                                        };
                                         let (rect, b) = ui.allocate_exact_size(
                                             vec2(rw - 16., 30.),
                                             Sense::click(),
@@ -540,7 +599,7 @@ impl Browser {
                                         p.text(
                                             rect.left_center() + vec2(30., 0.),
                                             Align2::LEFT_CENTER,
-                                            fitted(p, &entry.label, 15., rect.width() - 129.),
+                                            fitted(p, label, 15., rect.width() - 129.),
                                             FontId::proportional(15.),
                                             ink,
                                         );
@@ -568,7 +627,7 @@ impl Browser {
                                                 app_open(&entry.path);
                                             }
                                         }
-                                        b.on_hover_text(&entry.label).context_menu(|ui| {
+                                        b.on_hover_text(label).context_menu(|ui| {
                                             if writable && !entry.dir && !destinations.is_empty() {
                                                 ui.label(t([
                                                     "Копировать во вкладку",
@@ -577,7 +636,9 @@ impl Browser {
                                                     "Кыстыргычка күчерү",
                                                 ]));
                                                 for dest in &destinations {
-                                                    let label = dest.to_string_lossy();
+                                                    let label = place_label(&home, dest, l)
+                                                        .map(std::borrow::Cow::Borrowed)
+                                                        .unwrap_or_else(|| dest.to_string_lossy());
                                                     if ui
                                                         .button(fitted(
                                                             ui.painter(),
@@ -585,7 +646,7 @@ impl Browser {
                                                             14.,
                                                             270.,
                                                         ))
-                                                        .on_hover_text(label)
+                                                        .on_hover_text(dest.to_string_lossy())
                                                         .clicked()
                                                     {
                                                         action = Some(Operation::Copy(
@@ -605,7 +666,7 @@ impl Browser {
                                                 .button(t([
                                                     "Копировать путь",
                                                     "Корным копияш",
-                                                    "Корным копиäш",
+                                                    "Корным копиӓш",
                                                     "Юлны күчерү",
                                                 ]))
                                                 .clicked()
@@ -621,7 +682,12 @@ impl Browser {
                                         && !tab.failed
                                         && tab.reader.is_none()
                                         && ui
-                                            .button(t(["+ Папка", "+ Папка", "+ Папка", "+ Папка"]))
+                                            .button(t([
+                                                "+ Новая папка",
+                                                "+ У папке",
+                                                "+ У папка",
+                                                "+ Яңа папка",
+                                            ]))
                                             .clicked()
                                     {
                                         self.folder = Some(String::new());
@@ -632,9 +698,9 @@ impl Browser {
                                         && ui
                                             .button(t([
                                                 "Открыть в Проводнике",
-                                                "Проводникышто почаш",
-                                                "Проводникышты пачаш",
-                                                "Windows аша ачу",
+                                                "Файл-влакыште почаш",
+                                                "Файлвлӓштӹ пачаш",
+                                                "Файллар аша ачу",
                                             ]))
                                             .clicked()
                                     {
@@ -642,14 +708,15 @@ impl Browser {
                                     }
                                     if self.job.is_some() {
                                         ui.spinner();
-                                    } else if !self.status.is_empty() {
+                                    } else if let Some(result) = &self.status {
+                                        let status = status_label(result, l);
                                         ui.label(fitted(
                                             ui.painter(),
-                                            &self.status,
+                                            &status,
                                             14.,
                                             ui.available_width().max(65.),
                                         ))
-                                        .on_hover_text(&self.status);
+                                        .on_hover_text(status);
                                     }
                                 });
                                 if writable
@@ -670,7 +737,15 @@ impl Browser {
                                                 ])),
                                         );
                                         if (ui
-                                            .add_enabled(safe_name(name), Button::new("OK"))
+                                            .add_enabled(
+                                                safe_name(name),
+                                                Button::new(t([
+                                                    "Создать",
+                                                    "Ышташ",
+                                                    "Ышташ",
+                                                    "Ясау",
+                                                ])),
+                                            )
                                             .clicked()
                                             || (input.lost_focus()
                                                 && ctx.input(|i| i.key_pressed(Key::Enter))))
@@ -853,6 +928,54 @@ impl Shell {
 mod tests {
     use super::*;
     #[test]
+    fn profile_locations_follow_language_without_renaming_user_folders() {
+        let home = Path::new(r"C:\Users\Demo");
+        let path = home.join("Documents");
+        let mut tab = Tab {
+            rows: vec![Row {
+                path: path.clone(),
+                label: "Documents".into(),
+                lower: "documents".into(),
+                dir: true,
+                size: 0,
+                stamp: 0,
+            }],
+            ..Default::default()
+        };
+        for (lang, name) in ["Документы", "Документ-влак", "Документвлӓ", "Документлар"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(tab_label(home, &path, lang), *name);
+            assert_eq!(
+                tab_label(home, &home.join(r"Projects\Documents"), lang),
+                "Documents"
+            );
+            for query in ["documents", *name] {
+                tab.query = query.into();
+                tab.refresh(home, lang);
+                assert_eq!(tab.shown, vec![0]);
+            }
+        }
+        assert_eq!(tab.rows[0].path, path);
+    }
+    #[test]
+    fn operation_messages_follow_language() {
+        let error = Err(io::Error::from_raw_os_error(5));
+        for (lang, expected) in [
+            "Нет доступа",
+            "Кучылташ ок яра",
+            "Кычылташ ак яра",
+            "Рөхсәт юк",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(status_label(&error, lang), format!("{expected} (5)"));
+        }
+        assert_eq!(size(1536), "1,5 КиБ");
+    }
+    #[test]
     fn copy_never_replaces_existing_file() {
         let root = std::env::temp_dir().join(format!(
             "tishte-copy-{}-{}",
@@ -904,10 +1027,10 @@ mod tests {
             query: "shell ext:rs".into(),
             ..Default::default()
         };
-        tab.refresh();
+        tab.refresh(Path::new(""), 0);
         assert_eq!(tab.shown.len(), 1);
         tab.query = "-ext:rs".into();
-        tab.refresh();
+        tab.refresh(Path::new(""), 0);
         assert!(
             tab.shown
                 .iter()

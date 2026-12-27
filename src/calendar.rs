@@ -100,7 +100,10 @@ impl Month {
             ("Тиште Git", "https://git.yasg.ru/"),
             ("GitHub", "https://github.com/"),
             ("ChatGPT", "https://chatgpt.com/"),
-            ("Перевод · Translate", "https://translate.yandex.ru/"),
+            (
+                ["Перевод", "Кусарымаш", "Кусарымаш", "Тәрҗемә"][lang],
+                "https://translate.yandex.ru/",
+            ),
         ]
         .iter()
         .enumerate()

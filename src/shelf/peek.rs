@@ -67,6 +67,48 @@ impl Grid {
     }
 }
 
+// Keep the taskbar identifier for grouping and launching. Only the visible string
+// should come from the Windows shell (a package ID can end in a generic "App").
+fn pin_label(entry: &Entry, language: usize) -> Option<String> {
+    use windows::{
+        Win32::{
+            System::Com::CoTaskMemFree,
+            UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY},
+        },
+        core::PCWSTR,
+    };
+    let Target::Shortcut(path) = &entry.target else {
+        return None;
+    };
+    let title = if desktop::store_id(path).is_some() {
+        let wide: Vec<u16> = path.to_str()?.encode_utf16().chain([0]).collect();
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+            let raw = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+            let name = raw.to_string();
+            CoTaskMemFree(Some(raw.0.cast()));
+            name.ok()?
+        }
+    } else if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+    {
+        native::display_name(path)?
+    } else {
+        return None;
+    };
+    if title.trim().is_empty() {
+        return None;
+    }
+    Some(crate::lang::tooltip(
+        &Entry {
+            title,
+            target: entry.target.clone(),
+        },
+        language,
+    ))
+}
+
 pub(super) struct Peek {
     pub hwnd: HWND,
     pub index: i32,
@@ -77,6 +119,7 @@ pub(super) struct Peek {
     page: usize,
     active: Option<usize>,
     language: usize,
+    pin_label: Option<String>,
     pressed: Option<(usize, isize, u32)>,
 }
 impl Peek {
@@ -91,6 +134,7 @@ impl Peek {
             page: 0,
             active: None,
             language: 0,
+            pin_label: None,
             pressed: None,
         }
     }
@@ -130,6 +174,10 @@ impl Peek {
         self.index = i;
         self.language = language;
         self.cards = e.targets().to_vec();
+        self.pin_label = self
+            .cards
+            .first()
+            .and_then(|entry| pin_label(entry, language));
         self.page = 0;
         self.position(l, sw);
     }
@@ -300,7 +348,10 @@ impl Peek {
                 if self.thumbs[n].is_some() {
                     cell.bottom = cell.top + u * 2 / 3
                 }
-                let title = crate::lang::tooltip(e, self.language);
+                let title = self
+                    .pin_label
+                    .clone()
+                    .unwrap_or_else(|| crate::lang::tooltip(e, self.language));
                 paint::label(dc, cell, &title, u / 4, 0xffffff);
             }
             if grid.footer > 0 {

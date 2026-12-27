@@ -267,6 +267,13 @@ fn rim_alpha(height: i32, edge: i32, y: i32) -> f32 {
     (r + 0.5 - dx.hypot(dy)).clamp(0., 1.)
 }
 
+// Tool windows have no visible caption, but Windows accessibility exposes their titles.
+fn window_titles(language: usize) -> [Vec<u16>; 2] {
+    let preview = ["Просмотр", "Ончымаш", "Анжымаш", "Алдан карау"];
+    [crate::lang::LANGS[language].bar, preview[language]]
+        .map(|s| format!("Тиште · {s}").encode_utf16().chain([0]).collect())
+}
+
 fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::SyncSender<isize>) {
     unsafe {
         let instance = GetModuleHandleW(null_mut());
@@ -295,9 +302,10 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 null_mut(),
             )
         };
-        let bar = create(class, w!("Тиште · Панель"), WS_EX_LAYERED);
-        let mut peek =
-            peek::Peek::new(create(w!("Tishte.Desktop.Peek"), w!("Тиште · Просмотр"), 0));
+        let mut config = state.config.lock().unwrap().clone();
+        let titles = window_titles(config.language);
+        let bar = create(class, titles[0].as_ptr(), WS_EX_LAYERED);
+        let mut peek = peek::Peek::new(create(w!("Tishte.Desktop.Peek"), titles[1].as_ptr(), 0));
         if bar.is_null()
             || peek.hwnd.is_null()
             || SetTimer(bar, 1, 40, None) == 0
@@ -322,7 +330,6 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut msg = MSG::default();
         let mut items: Vec<Item> = vec![];
         let mut layout = Layout::default();
-        let mut config = Config::default();
         let mut page = Page::default();
         let mut page_no = 0;
         let mut pressed_control = None;
@@ -431,6 +438,9 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     if *next != config {
                         if next.language != config.language {
                             peek.hide();
+                            let titles = window_titles(next.language);
+                            SetWindowTextW(bar, titles[0].as_ptr());
+                            SetWindowTextW(peek.hwnd, titles[1].as_ptr());
                         }
                         refresh |= next.pins != config.pins;
                         config = next.clone();

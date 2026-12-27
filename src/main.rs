@@ -171,19 +171,7 @@ impl Panel {
         let windows = if shell::tour() {
             Vec::new()
         } else if demo {
-            [
-                "Тиште Studio",
-                "Йошкар-Ола   ·   2026",
-                "Тӱҥ лаштык",
-                "Кӹчӓлмӓш",
-                "Татарча",
-            ]
-            .into_iter()
-            .map(|s| Entry {
-                title: s.into(),
-                target: Target::Window(0),
-            })
-            .collect()
+            demo_windows(language)
         } else {
             desktop::windows()
         };
@@ -214,6 +202,22 @@ impl Panel {
             demo,
         }
     }
+}
+fn demo_windows(language: usize) -> Vec<Entry> {
+    let l = LANGS[language];
+    [
+        "Тиште Studio",
+        shell::place(2, language),
+        l.apps,
+        l.search,
+        l.music,
+    ]
+    .into_iter()
+    .map(|title| Entry {
+        title: title.into(),
+        target: Target::Window(0),
+    })
+    .collect()
 }
 impl eframe::App for Panel {
     fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
@@ -256,6 +260,7 @@ impl eframe::App for Panel {
             self.extra.stats.refresh();
             self.last = Instant::now();
         }
+        let previous_language = self.language;
         CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
             if let Some(mut sh) = self.shell.take() {
                 sh.draw(self, ui);
@@ -264,6 +269,12 @@ impl eframe::App for Panel {
                 self.draw_panel(ctx, ui)
             }
         });
+        if self.language != previous_language {
+            if self.demo && !shell::tour() {
+                self.windows = demo_windows(self.language);
+            }
+            ctx.request_repaint();
+        }
     }
 }
 impl Panel {

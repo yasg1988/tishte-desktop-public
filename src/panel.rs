@@ -188,8 +188,7 @@ impl Panel {
             .take(4)
             .enumerate()
         {
-            let symbol = e
-                .title
+            let symbol = lang::caption(e, self.language)
                 .chars()
                 .next()
                 .unwrap_or('★')
@@ -249,9 +248,12 @@ impl Panel {
         let p = ui.painter().clone();
         let s = &self.extra.stats;
         for (i, (title, n)) in [
-            ("CPU", format!("{}%", s.cpu)),
-            ("RAM", format!("{}%", s.ram)),
-            ("C: ↗", format!("{} GiB", s.disk)),
+            ("Процессор", format!("{}%", s.cpu)),
+            (
+                ["Память", "Шарнымаш", "Шӓрнӹмӓш", "Хәтер"][self.language],
+                format!("{}%", s.ram),
+            ),
+            ("C: ↗", format!("{} ГиБ", s.disk)),
         ]
         .into_iter()
         .enumerate()
@@ -282,7 +284,8 @@ impl Panel {
             r(24., 328., 305.),
             "weather",
             &format!(
-                "Йошкар-Ола  ·  {}    ↻",
+                "{}  ·  {}    ↻",
+                shell::place(2, self.language),
                 self.extra.weather.compact(self.language)
             ),
             false,
@@ -340,13 +343,17 @@ impl Panel {
             INK,
         );
         let hint = if self.demo {
-            "DEMO"
-        } else if self.extra.hotkey.is_some() {
-            "Ctrl + Alt + Space"
+            ["Демонстрация", "Ончыктымаш", "Анжыктымаш", "Күрсәтү"][self.language].to_owned()
         } else {
-            "Ctrl + Alt + Space  ×"
+            let space = ["Пробел", "Пробел", "Пробел", "Бушлык"][self.language];
+            let suffix = if self.extra.hotkey.is_some() {
+                ""
+            } else {
+                "  ×"
+            };
+            format!("Ctrl + Alt + {space}{suffix}")
         };
-        label(&p, pos2(25., 450.), Align2::LEFT_CENTER, hint, 14., MUTED);
+        label(&p, pos2(25., 450.), Align2::LEFT_CENTER, &hint, 14., MUTED);
         ui.put(
             r(470., 428., 175.),
             Hyperlink::from_label_and_url("Open-Meteo ↗", "https://open-meteo.com/"),

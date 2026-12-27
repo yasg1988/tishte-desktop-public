@@ -226,6 +226,26 @@ impl Folders {
                     .unwrap_or_else(|| NAMES[id.min(10)][lang].to_string())
             })
     }
+    pub(super) fn heading(&self, id: usize, l: usize) -> String {
+        let title = self.name(id, l);
+        let detail = self.description(id, l);
+        if detail.is_empty() {
+            title
+        } else {
+            format!("{detail} · {title}")
+        }
+    }
+    fn description(&self, id: usize, l: usize) -> &'static str {
+        if self.data["names"][id.to_string()]
+            .as_str()
+            .is_some_and(|n| !n.trim().is_empty())
+        {
+            return "";
+        }
+        self.native
+            .get(&id)
+            .map_or("", |(name, _)| lang::product_role(name, l))
+    }
     pub fn move_to(&mut self, drag: &Drag, id: usize) {
         match drag {
             Drag::App(k) => self.data["apps"][k] = json!(id),
@@ -343,10 +363,10 @@ impl Shell {
         } else {
             [(2, 2), (3, 3), (4, 3)][size]
         };
-        let side = (r.width() - 12.).min(r.height() - 26.);
+        let side = (r.width() - 12.).min(r.height() - 38.);
         let w = side * [0.82, 1., 1.][size];
         let h = if nx == 4 { w * 0.75 } else { w };
-        let tile = Rect::from_center_size(r.center() - vec2(0., 12.), vec2(w, h));
+        let tile = Rect::from_center_size(r.center() - vec2(0., 18.), vec2(w, h));
         let color = self.folders.data["colors"][&k].as_u64().unwrap_or(0).min(3) as usize;
         let b = draggable(ui, r, ("folder", id), Drag::Folder(id));
         let tint = [
@@ -367,18 +387,14 @@ impl Shell {
             StrokeKind::Inside,
         );
         let mut name = self.folders.name(id, lang);
-        text(
-            p,
-            pos2(r.center().x, tile.bottom() + 17.),
-            &fitted(
-                p,
-                &format!("{}  ·  {}", name, apps.len()),
-                15.,
-                r.width() - 6.,
-            ),
-            15.,
-            ink,
-        );
+        let role = self.folders.description(id, lang);
+        let full = format!("{}  ·  {}", name, apps.len());
+        let b = b.on_hover_text(if role.is_empty() {
+            full.clone()
+        } else {
+            format!("{role} · {full}")
+        });
+        tile_caption(p, r, &full, role, ink);
         let mut enter = b.clicked();
         b.context_menu(|ui| {
             if ui.text_edit_singleline(&mut name).changed() {
@@ -386,7 +402,15 @@ impl Shell {
                 self.folders.save(demo);
             }
             ui.horizontal(|ui| {
-                for (i, title) in ["2 × 2", "3 × 3", "4 × 3", "Авто"].iter().enumerate() {
+                for (i, title) in [
+                    "2 × 2",
+                    "3 × 3",
+                    "4 × 3",
+                    ["Авто", "Автоматла", "Автоматла", "Автоматик"][lang],
+                ]
+                .iter()
+                .enumerate()
+                {
                     if ui.selectable_label(i == selected, *title).clicked() {
                         self.folders.data["sizes"][&k] = json!(i);
                         self.folders.save(demo);
@@ -466,6 +490,27 @@ impl Shell {
 mod tests {
     use super::*;
     #[test]
+    fn brand_folders_explain_their_contents_in_each_language() {
+        let mut f = Folders::new(true);
+        for brand in [
+            "Git",
+            "OpenAI",
+            "Visual Studio",
+            "Windows PowerShell",
+            "Telegram Desktop",
+        ] {
+            let id = f.directory(std::path::Path::new(brand)).unwrap();
+            for l in 0..4 {
+                assert!(!f.description(id, l).is_empty());
+                if l > 0 {
+                    assert_ne!(f.description(id, l), f.description(id, 0));
+                }
+            }
+            f.data["names"][id.to_string()] = json!("Мой проект");
+            assert_eq!(f.description(id, 2), "");
+        }
+    }
+    #[test]
     fn languages_follow_native_tree_and_keep_user_titles() {
         let mut f = Folders::new(true);
         let id = f
@@ -496,10 +541,10 @@ mod tests {
         let mut items = apps.iter().collect();
         f.groups(&mut items);
         for id in f.native.keys() {
-            println!("folder {:?}", [0, 1, 2, 3].map(|l| f.name(*id, l)));
+            println!("folder {:?}", [0, 1, 2, 3].map(|l| f.heading(*id, l)));
         }
         for e in apps {
-            println!("app {:?}", [0, 1, 2, 3].map(|l| lang::caption(&e, l)));
+            println!("app {:?}", [0, 1, 2, 3].map(|l| lang::tooltip(&e, l)));
         }
     }
 

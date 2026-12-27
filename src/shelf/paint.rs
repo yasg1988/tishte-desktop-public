@@ -359,7 +359,12 @@ impl Face<'_> {
                     if let Some(ic) = &item.icon {
                         icon = Some(ic)
                     }
-                    text.push(item.entry.title.chars().next().unwrap_or('•'));
+                    text.push(
+                        crate::lang::caption(&item.entry, self.config.language)
+                            .chars()
+                            .next()
+                            .unwrap_or('•'),
+                    );
                     if self.hover == i && matches!(item.entry.target, Target::Shortcut(_)) {
                         let mut pin = cell;
                         pin.right = x + u / 3;
@@ -487,10 +492,9 @@ impl Face<'_> {
                 for index in [4, 5, 6] {
                     let (l, r) = super::tray_bounds(index, tray_width);
                     let text = match index {
-                        4 => ["RU", "MHR", "MRJ", "TT"]
-                            .get(self.config.language)
-                            .unwrap_or(&"RU")
-                            .to_string(),
+                        4 => crate::lang::LANGS[self.config.language]
+                            .code
+                            .to_ascii_uppercase(),
                         5 => crate::lang::keyboard_code(self.keyboard),
                         _ => desktop::clock(),
                     };

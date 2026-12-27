@@ -134,12 +134,12 @@ impl Weather {
         if let Some((age, _)) = self.recent(now())
             && (age >= REFRESH || self.attempts > 0 || self.next == 0 && !self.demo)
         {
-            return format!("Open-Meteo · {} min  ↻", (age / 60).max(1));
+            return format!("Open-Meteo · {} мин  ↻", (age / 60).max(1));
         }
         if self.pending {
             "Open-Meteo   …".into()
         } else if self.attempts > 0 {
-            format!("Open-Meteo   ↻ {} s", self.next.saturating_sub(now()))
+            format!("Open-Meteo   ↻ {} с", self.next.saturating_sub(now()))
         } else {
             "Open-Meteo   ↻".into()
         }
@@ -149,7 +149,7 @@ impl Weather {
         if let Some((age, _)) = self.recent(now())
             && (age >= REFRESH || self.attempts > 0)
         {
-            format!("{value} · {} min", (age / 60).max(1))
+            format!("{value} · {} мин", (age / 60).max(1))
         } else {
             value
         }
@@ -183,6 +183,20 @@ mod tests {
         assert_eq!(w.attempts, 0);
         assert_eq!(w.recent(926 + MAX_AGE), None);
         assert!(!Weather::new(true).begin(1, true));
+    }
+    #[test]
+    fn localized_age_and_retry() {
+        let mut w = Weather::new(true);
+        w.pending = false;
+        w.attempts = 1;
+        w.reading = None;
+        w.next = now() + 60;
+        assert!(w.status().ends_with(" с"));
+        w.reading = Some((now() - REFRESH, 3.));
+        assert!(w.status().contains(" мин"));
+        for l in 0..4 {
+            assert!(w.compact(l).ends_with(" мин"));
+        }
     }
     #[test]
     fn rejects_bad_cache() {

@@ -144,9 +144,49 @@ fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
     }
     galley.rows.first().map(|r| r.text()).unwrap_or_default()
 }
+fn tile_caption(p: &Painter, r: Rect, title: &str, role: &str, ink: Color32) {
+    let p = &p.with_clip_rect(r);
+    let width = r.width() - 6.;
+    let center = r.center().x;
+    let bottom = r.bottom();
+    if !role.is_empty() {
+        text(
+            p,
+            pos2(center, bottom - 25.),
+            &fitted(p, title, 13., width),
+            13.,
+            ink,
+        );
+        text(
+            p,
+            pos2(center, bottom - 10.),
+            &fitted(p, role, 12., width),
+            12.,
+            ink,
+        );
+        return;
+    }
+    let mut job = eframe::egui::text::LayoutJob::simple(
+        title.to_owned(),
+        FontId::proportional(13.),
+        ink,
+        width,
+    );
+    job.wrap.max_rows = 2;
+    let galley = p.layout_job(job);
+    for (i, row) in galley.rows.iter().enumerate() {
+        let y = if galley.rows.len() == 1 {
+            bottom - 19.
+        } else {
+            bottom - 25. + 15. * i as f32
+        };
+        text(p, pos2(center, y), row.text().trim(), 13., ink);
+    }
+}
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.))
 }
+const MEMORY: [&str; 4] = ["Память", "Шарнымаш", "Шӓрнӹмӓш", "Хәтер"];
 const TOP_INSET: f32 = 22.;
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -904,7 +944,7 @@ impl Shell {
                 text(
                     &p,
                     card.center_top() + vec2(0., 29.),
-                    "Йошкар-Ола",
+                    place(2, app.language),
                     18.,
                     ink,
                 );
@@ -942,8 +982,8 @@ impl Shell {
                     Stroke::new(1., ink.gamma_multiply(0.22)),
                 );
                 for (dx, label, val) in [
-                    (-54., "CPU", app.extra.stats.cpu),
-                    (54., "RAM", u64::from(app.extra.stats.ram)),
+                    (-54., "ЦП", app.extra.stats.cpu),
+                    (54., MEMORY[app.language], u64::from(app.extra.stats.ram)),
                 ] {
                     let center = stats.center() + vec2(dx, 10.);
                     text(&p, center, &format!("{label}  {val}%"), 14., ink);
@@ -1019,9 +1059,9 @@ impl Shell {
             let theme = box_at(23., h - 87. - lift, 182., 50.);
             self.glass(&p, a, theme, 24);
             let title = if self.choice == AUTO {
-                format!("◷  {}   ›", NAMES[k])
+                format!("◷  {}   ›", place(k, app.language))
             } else {
-                format!("{}   ›", NAMES[k])
+                format!("{}   ›", place(k, app.language))
             };
             text(
                 &p,
@@ -1082,7 +1122,7 @@ impl Shell {
                         back.center(),
                         &fitted(
                             &p,
-                            &format!("‹   {}", self.folders.name(id, app.language)),
+                            &format!("‹   {}", self.folders.heading(id, app.language)),
                             22.,
                             back.width(),
                         ),
@@ -1348,12 +1388,30 @@ impl Shell {
                             ),
                         );
                         p.text(
-                            r.left_center() + vec2(50., 0.),
+                            r.left_center()
+                                + vec2(
+                                    50.,
+                                    if lang::role(e, app.language).is_empty() {
+                                        0.
+                                    } else {
+                                        -8.
+                                    },
+                                ),
                             Align2::LEFT_CENTER,
                             fitted(&p, lang::caption(e, app.language), 14., r.width() - 70.),
                             FontId::proportional(14.),
                             ink,
                         );
+                        let role = lang::role(e, app.language);
+                        if !role.is_empty() {
+                            p.text(
+                                r.left_center() + vec2(50., 9.),
+                                Align2::LEFT_CENTER,
+                                fitted(&p, role, 12., r.width() - 70.),
+                                FontId::proportional(12.),
+                                ink,
+                            );
+                        }
                     } else {
                         let mut live = false;
                         if let Target::Window(id) = e.target
@@ -1386,22 +1444,7 @@ impl Shell {
                         }
                         let title = lang::caption(e, app.language);
                         let role = lang::role(e, app.language);
-                        if !role.is_empty() {
-                            text(
-                                &p.with_clip_rect(r),
-                                r.center() + vec2(0., 35.),
-                                &fitted(&p, role, 11., r.width() - 6.),
-                                11.,
-                                ink,
-                            );
-                        }
-                        text(
-                            &p.with_clip_rect(r),
-                            r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
-                            &fitted(&p, title, 13., r.width() - 6.),
-                            13.,
-                            ink,
-                        );
+                        tile_caption(&p, r, title, role, ink);
                     }
                     if is_pin(app, e) {
                         text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
@@ -1610,7 +1653,7 @@ impl Shell {
                                     ui.painter().text(
                                         pos2(r.center().x, r.bottom() - 14.),
                                         Align2::CENTER_CENTER,
-                                        format!("{:02}  {}", i + 1, NAMES[i]),
+                                        format!("{:02}  {}", i + 1, place(i, app.language)),
                                         FontId::proportional((width / 10.).min(15.)),
                                         ui.visuals().text_color(),
                                     );
@@ -1900,6 +1943,58 @@ mod tests {
             }
         }
         assert!(peak < 1000, "{peak} drawing jobs");
+    }
+    #[test]
+    fn file_and_task_windows_follow_language() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        for tasks in [false, true] {
+            shell.tasks.show = tasks;
+            shell.files.show = !tasks;
+            for l in [0, 1, 2, 3, 0] {
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let frame = ctx.run(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            if tasks {
+                                shell.tasks.draw(ctx, l, true);
+                            } else {
+                                shell.files.draw(ctx, l, true);
+                            }
+                        },
+                    );
+                    labels = frame
+                        .shapes
+                        .into_iter()
+                        .filter_map(|s| match s.shape {
+                            Shape::Text(t) => Some(t.galley.text().to_owned()),
+                            _ => None,
+                        })
+                        .collect();
+                }
+                let expected = if tasks {
+                    [
+                        "Диспетчер задач",
+                        "Задача-влак",
+                        "Задачавлӓ",
+                        "Биремнәр диспетчеры",
+                    ][l]
+                } else {
+                    ["Файлы", "Файл-влак", "Файлвлӓ", "Файллар"][l]
+                };
+                assert!(
+                    labels.iter().any(|s| s.contains(expected)),
+                    "missing {expected} in {:?}",
+                    labels.iter().take(6).collect::<Vec<_>>()
+                );
+            }
+        }
     }
     #[test]
     fn folder_view_and_search() {

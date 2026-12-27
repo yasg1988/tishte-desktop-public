@@ -421,9 +421,9 @@ impl Shell {
                 let b = hit(ui, sw, "stopwatch").on_hover_text(
                     [
                         "Секундомер · правая кнопка сбрасывает",
-                        "Секундомер",
-                        "Секундомер",
-                        "Секундомер",
+                        "Секундомер · пурла полдыш дене нӧллаш",
+                        "Секундомер · пура полдыш дӓнӓ нӧллӓш",
+                        "Секундомер · уң төймә белән нульгә кайтару",
                     ][l],
                 );
                 if b.clicked() {
@@ -525,8 +525,8 @@ impl Shell {
                 &p,
                 pos2(card.center().x, 381. + dy),
                 &format!(
-                    "CPU  {}%    RAM  {}%",
-                    app.extra.stats.cpu, app.extra.stats.ram
+                    "ЦП  {}%    {}  {}%",
+                    app.extra.stats.cpu, MEMORY[l], app.extra.stats.ram
                 ),
                 15.,
                 ink,
@@ -534,7 +534,7 @@ impl Shell {
             text(
                 &p,
                 pos2(card.center().x, 404. + dy),
-                &format!("C:   {} GB", app.extra.stats.disk),
+                &format!("C:   {} ГиБ", app.extra.stats.disk),
                 13.,
                 ink,
             );

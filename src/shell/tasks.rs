@@ -282,10 +282,10 @@ impl Tasks {
                         TextEdit::singleline(&mut self.query)
                             .desired_width((width * 0.48).min(320.))
                             .hint_text(t([
-                                "Поиск · PID",
-                                "Кычалмаш · PID",
-                                "Кычалмаш · PID",
-                                "Эзләү · PID",
+                                "Имя или номер процесса",
+                                "Процессын лӱмжӧ але номержо",
+                                "Процессын лӹмжӹ ӓли номержы",
+                                "Процесс исеме яки номеры",
                             ])),
                     );
                     ui.checkbox(
@@ -299,7 +299,7 @@ impl Tasks {
                     );
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.memory, false, "CPU % ↓");
+                    ui.selectable_value(&mut self.memory, false, "Процессор · % ↓");
                     ui.selectable_value(
                         &mut self.memory,
                         true,
@@ -329,12 +329,7 @@ impl Tasks {
                     } else if self.last.is_none() {
                         "…"
                     } else {
-                        t([
-                            "Ничего не найдено",
-                            "Нимо ок муныл",
-                            "Нимат агыл",
-                            "Берни табылмады",
-                        ])
+                        crate::lang::LANGS[lang].empty
                     });
                     return;
                 }
@@ -427,13 +422,13 @@ impl Tasks {
                             metric(
                                 x,
                                 row.cpu
-                                    .map(|v| (v as f32 / 1000., format!("{:.1}%", v as f32 / 10.))),
+                                    .map(|v| (v as f32 / 1000., format!("{},{}%", v / 10, v % 10))),
                                 accent,
                             );
                             metric(
                                 x + col,
                                 row.bytes.map(|v| {
-                                    (v as f32 / peak, format!("{:.0} MiB", v as f64 / 1048576.))
+                                    (v as f32 / peak, format!("{:.0} МиБ", v as f64 / 1048576.))
                                 }),
                                 Color32::from_rgb(69, 148, 238),
                             );
@@ -444,7 +439,7 @@ impl Tasks {
                             {
                                 activated = crate::desktop::open(&Target::Window(*h));
                             }
-                            response.on_hover_text(format!("{}   ·   PID {}", row.name, row.pid));
+                            response.on_hover_text(format!("{}   ·   № {}", row.name, row.pid));
                         }
                     });
             });

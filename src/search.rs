@@ -61,6 +61,7 @@ pub fn results<'a>(
                     },
                     crate::lang::caption(e, language),
                     crate::lang::role(e, language),
+                    crate::lang::role(e, 0),
                     if matches!(e.target, Target::Shortcut(_)) {
                         aliases(&e.title)
                     } else {

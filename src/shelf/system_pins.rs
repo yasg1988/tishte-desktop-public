@@ -119,7 +119,7 @@ fn packaged(id: &str) -> Option<Entry> {
     let name = family.split_once('_')?.0.rsplit('.').next()?;
     let title = match family {
         "OpenAI.Codex_2p2nqsd0c76g0" => "Codex",
-        "Microsoft.WindowsStore_8wekyb3d8bbwe" => "WinStore.App",
+        "Microsoft.WindowsStore_8wekyb3d8bbwe" => "Microsoft Store",
         _ if app != "App" && app.len() > 3 => app,
         _ => name,
     };
