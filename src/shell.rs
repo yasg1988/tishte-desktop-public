@@ -144,43 +144,93 @@ fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
     }
     galley.rows.first().map(|r| r.text()).unwrap_or_default()
 }
-fn tile_caption(p: &Painter, r: Rect, title: &str, role: &str, ink: Color32) {
-    let p = &p.with_clip_rect(r);
-    let width = r.width() - 6.;
-    let center = r.center().x;
-    let bottom = r.bottom();
-    if !role.is_empty() {
-        text(
-            p,
-            pos2(center, bottom - 25.),
-            &fitted(p, title, 13., width),
-            13.,
-            ink,
-        );
-        text(
-            p,
-            pos2(center, bottom - 10.),
-            &fitted(p, role, 12., width),
-            12.,
-            ink,
-        );
-        return;
+// Keep a readable minimum width on smaller displays and at high UI zoom.
+fn menu_columns(width: f32, list: bool) -> usize {
+    if list {
+        (((width - 32.) / 292.).floor() as usize).clamp(1, 3)
+    } else {
+        (((width - 32.) / 146.).floor() as usize).clamp(2, 6)
     }
-    let mut job = eframe::egui::text::LayoutJob::simple(
-        title.to_owned(),
-        FontId::proportional(13.),
-        ink,
-        width,
-    );
-    job.wrap.max_rows = 2;
-    let galley = p.layout_job(job);
-    for (i, row) in galley.rows.iter().enumerate() {
-        let y = if galley.rows.len() == 1 {
-            bottom - 19.
+}
+
+struct AppCaption {
+    name: std::sync::Arc<Galley>,
+    detail: Option<std::sync::Arc<Galley>>,
+}
+impl AppCaption {
+    fn height(&self) -> f32 {
+        self.name.size().y + self.detail.as_ref().map_or(0., |g| g.size().y + 1.)
+    }
+    fn new(p: &Painter, e: &Entry, language: usize, width: f32, list: bool, ink: Color32) -> Self {
+        let name = lang::caption(e, language);
+        let role = lang::role(e, language);
+        let window = matches!(e.target, Target::Window(_));
+        let rows: usize = if window {
+            2
+        } else if list {
+            3
         } else {
-            bottom - 25. + 15. * i as f32
+            5
         };
-        text(p, pos2(center, y), row.text().trim(), 13., ink);
+        let available = if window {
+            32.
+        } else if list {
+            50.
+        } else {
+            66.
+        };
+        let sizes: [f32; 4] = if list {
+            [14., 13., 12., 11.5]
+        } else {
+            [13., 12.5, 12., 11.5]
+        };
+        for size in sizes {
+            let layout = |s: &str, sz: f32, color: Color32, limit: usize| {
+                let mut job = eframe::egui::text::LayoutJob::simple(
+                    s.to_owned(),
+                    FontId::proportional(sz),
+                    color,
+                    width,
+                );
+                job.halign = if list { Align::Min } else { Align::Center };
+                job.wrap.break_anywhere = false;
+                job.wrap.max_rows = limit;
+                p.layout_job(job)
+            };
+            let detail = (!role.is_empty())
+                .then(|| layout(role, size.min(12.), ink.gamma_multiply(0.88), 2));
+            let lines = rows
+                .saturating_sub(detail.as_ref().map_or(0, |g| g.rows.len()))
+                .max(1);
+            let caption = Self {
+                name: layout(name, size, ink, lines),
+                detail,
+            };
+            if size == 11.5
+                || (caption.height() <= available
+                    && !caption.name.elided
+                    && caption.detail.as_ref().is_none_or(|g| !g.elided))
+            {
+                return caption;
+            }
+        }
+        unreachable!()
+    }
+    fn paint(self, p: &Painter, r: Rect, list: bool, ink: Color32) {
+        let p = p.with_clip_rect(r);
+        let pos = if list {
+            pos2(r.left() + 50., r.center().y - self.height() / 2.)
+        } else {
+            pos2(
+                r.center().x,
+                r.bottom() - self.height().max(33.) + (33. - self.height()).max(0.) / 2. - 3.,
+            )
+        };
+        let dy = self.name.size().y + 1.;
+        p.galley(pos, self.name, ink);
+        if let Some(detail) = self.detail {
+            p.galley(pos + vec2(0., dy), detail, ink);
+        }
     }
 }
 fn uv() -> Rect {
@@ -1259,7 +1309,9 @@ impl Shell {
                 } else {
                     vec![]
                 };
-                let pages = (groups.len() + items.len()).div_ceil(12).max(1);
+                let cols = menu_columns(width, list);
+                let per_page = cols * if list { 4 } else { 2 };
+                let pages = (groups.len() + items.len()).div_ceil(per_page).max(1);
                 self.page = self.page.min(pages - 1);
                 if let Some(value) = calculated {
                     let answer = box_at(left + 28., y + 154., width - 56., 146.);
@@ -1281,33 +1333,33 @@ impl Shell {
                     && groups.is_empty()
                     && !Popup::is_any_open(&ctx)
                     && pressed(Key::Enter)
-                    && self.page * 12 < app_count
+                    && self.page * per_page < app_count
                     && !items.is_empty()
                 {
-                    open = Some(items[self.page * 12].target.clone());
+                    open = Some(items[self.page * per_page].target.clone());
                 }
                 let mut pin = None;
-                let first = self.page * 12;
-                for (i, (id, apps)) in groups.iter().skip(first).take(12).enumerate() {
-                    let rw = (width - 32.) / 6.;
+                let first = self.page * per_page;
+                for (i, (id, apps)) in groups.iter().skip(first).take(per_page).enumerate() {
+                    let rw = (width - 32.) / cols as f32;
                     let r = box_at(
-                        left + 16. + rw * (i % 6) as f32,
-                        y + 133. + slide + 112. * (i / 6) as f32,
+                        left + 16. + rw * (i % cols) as f32,
+                        y + 133. + slide + 112. * (i / cols) as f32,
                         rw,
                         108.,
                     );
                     self.tile(ui, &p, r, *id, apps, app.language, ink, demo, &mut open);
                 }
-                let offset = groups.len().saturating_sub(first).min(12);
+                let offset = groups.len().saturating_sub(first).min(per_page);
                 for (n, e) in items
                     .drain(..)
                     .skip(first.saturating_sub(groups.len()))
-                    .take(12 - offset)
+                    .take(per_page - offset)
                     .enumerate()
                 {
                     let i = n + offset;
                     let r = if list {
-                        let rw = (width - 32.) / 3.;
+                        let rw = (width - 32.) / cols as f32;
                         box_at(
                             left + 16. + rw * (i / 4) as f32,
                             y + 132. + 55. * (i % 4) as f32,
@@ -1315,15 +1367,15 @@ impl Shell {
                             52.,
                         )
                     } else {
-                        let rw = (width - 32.) / 6.;
+                        let rw = (width - 32.) / cols as f32;
                         box_at(
-                            left + 16. + rw * (i % 6) as f32,
-                            y + 141. + slide + 110. * (i / 6) as f32,
+                            left + 16. + rw * (i % cols) as f32,
+                            y + 133. + slide + 112. * (i / cols) as f32,
                             rw,
-                            98.,
+                            108.,
                         )
                     };
-                    let doc = !tiles && self.page * 12 + i >= app_count;
+                    let doc = !tiles && self.page * per_page + i >= app_count;
                     let cmd = self.page == 0 && i == 0 && action.is_some();
                     if doc || cmd {
                         let b = hit(ui, r, ("local", i));
@@ -1383,6 +1435,14 @@ impl Shell {
                     if b.hovered() {
                         p.rect_filled(r, 16, Color32::from_white_alpha(53));
                     }
+                    let caption = AppCaption::new(
+                        &p,
+                        e,
+                        app.language,
+                        r.width() - if list { 70. } else { 10. },
+                        list,
+                        ink,
+                    );
                     if list {
                         self.icon(
                             &p,
@@ -1392,31 +1452,6 @@ impl Shell {
                                 Vec2::splat(34.),
                             ),
                         );
-                        p.text(
-                            r.left_center()
-                                + vec2(
-                                    50.,
-                                    if lang::role(e, app.language).is_empty() {
-                                        0.
-                                    } else {
-                                        -8.
-                                    },
-                                ),
-                            Align2::LEFT_CENTER,
-                            fitted(&p, lang::caption(e, app.language), 14., r.width() - 70.),
-                            FontId::proportional(14.),
-                            ink,
-                        );
-                        let role = lang::role(e, app.language);
-                        if !role.is_empty() {
-                            p.text(
-                                r.left_center() + vec2(50., 9.),
-                                Align2::LEFT_CENTER,
-                                fitted(&p, role, 12., r.width() - 70.),
-                                FontId::proportional(12.),
-                                ink,
-                            );
-                        }
                     } else {
                         let mut live = false;
                         if let Target::Window(id) = e.target
@@ -1441,16 +1476,19 @@ impl Shell {
                             }
                         }
                         if !live {
+                            let room = r.height() - caption.height().max(33.) - 10.;
+                            let side = room.clamp(26., 44.);
                             self.icon(
                                 &p,
                                 e,
-                                Rect::from_center_size(r.center() - vec2(0., 14.), vec2(44., 44.)),
+                                Rect::from_center_size(
+                                    pos2(r.center().x, r.top() + 3. + room / 2.),
+                                    Vec2::splat(side),
+                                ),
                             );
                         }
-                        let title = lang::caption(e, app.language);
-                        let role = lang::role(e, app.language);
-                        tile_caption(&p, r, title, role, ink);
                     }
+                    caption.paint(&p, r, list, ink);
                     if is_pin(app, e) {
                         text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
                     }

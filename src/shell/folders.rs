@@ -560,6 +560,60 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check_app_layout(apps: &[Entry]) {
+        let ctx = Context::default();
+        let mut defs = FontDefinitions::default();
+        crate::shell::fonts(&mut defs);
+        ctx.set_fonts(defs);
+        for scale in [1., 1.25, 1.5, 2.] {
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                let p = ctx.debug_painter();
+                for menu in [616., 760., 880., 908., 960.] {
+                    for list in [false, true] {
+                        let width = (menu - 32.) / menu_columns(menu, list) as f32
+                            - if list { 70. } else { 10. };
+                        for e in apps {
+                            for l in 0..4 {
+                                let c = AppCaption::new(&p, e, l, width, list, Color32::WHITE);
+                                for g in std::iter::once(&c.name).chain(c.detail.iter()) {
+                                    assert!(
+                                        !g.elided && g.size().x <= width + 1.,
+                                        "{} at {menu}, {scale}, list={list}, {:?} vs {width}",
+                                        g.text(),
+                                        g.size()
+                                    );
+                                }
+                                assert!(
+                                    c.height() <= if list { 52. } else { 70. },
+                                    "{} height {} in list={list} scale={scale}",
+                                    c.name.text(),
+                                    c.height()
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    #[test]
+    fn long_program_names_fit_all_languages_and_views() {
+        let entries = [
+            "Windows Defender Firewall with Advanced Security",
+            "Windows PowerShell ISE 5.1 (x86)",
+            "ODBC Data Sources (64-bit)",
+            "ODBC Data Sources (32-bit)",
+            "Application Verifier (X64)",
+            "Remote Desktop Connection",
+            "Visual Studio Installer",
+        ]
+        .map(|name| Entry {
+            title: name.into(),
+            target: Target::Shortcut("tool.lnk".into()),
+        });
+        check_app_layout(&entries);
+    }
     fn check_folder_layout(labels: &[(String, String)]) {
         let ctx = Context::default();
         let mut defs = FontDefinitions::default();
@@ -670,6 +724,7 @@ mod tests {
             println!("folder {:?}", [0, 1, 2, 3].map(|l| f.heading(*id, l)));
         }
         check_folder_layout(&labels);
+        check_app_layout(&apps);
         for e in apps {
             println!("app {:?}", [0, 1, 2, 3].map(|l| lang::tooltip(&e, l)));
         }
