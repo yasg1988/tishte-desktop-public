@@ -76,8 +76,26 @@ fn restore(s: &str, default: usize) -> usize {
         }
     }
 }
+// Gallery positions are independent of the IDs saved in workspace preferences.
+const WINTER_YOSHKAR_OLA: usize = 5;
+fn gallery_id(slot: usize) -> usize {
+    match slot {
+        0 => WINTER_YOSHKAR_OLA,
+        1..=WINTER_YOSHKAR_OLA => slot - 1,
+        _ => slot,
+    }
+}
+fn gallery_slot(id: usize) -> usize {
+    if id == WINTER_YOSHKAR_OLA {
+        0
+    } else if id < WINTER_YOSHKAR_OLA {
+        id + 1
+    } else {
+        id
+    }
+}
 fn cycle(choice: usize, back: bool) -> usize {
-    (choice + if back { AUTO } else { 1 }) % (AUTO + 1)
+    gallery_id((gallery_slot(choice) + if back { AUTO } else { 1 }) % (AUTO + 1))
 }
 fn load(ctx: &Context, data: &[u8]) -> TextureHandle {
     let pixels = {
@@ -154,7 +172,13 @@ fn glass_frame(margin: i8, radius: u8) -> Frame {
         .stroke(Stroke::new(1., Color32::from_white_alpha(100)))
 }
 fn glass_heading(ui: &mut Ui, title: &str, show: &mut bool) {
+    glass_heading_with_icon(ui, title, show, None);
+}
+fn glass_heading_with_icon(ui: &mut Ui, title: &str, show: &mut bool, icon: Option<TextureId>) {
     ui.horizontal(|ui| {
+        if let Some(id) = icon {
+            ui.image((id, vec2(26., 26.)));
+        }
         ui.heading(
             RichText::new(title)
                 .strong()
@@ -316,6 +340,7 @@ pub struct Shell {
     tasks: tasks::Tasks,
     last_input: Instant,
     wallpaper_time: f32,
+    file_icon: TextureHandle,
     files: files::Browser,
     effects: effects::Effects,
     settings: settings::Settings,
@@ -434,6 +459,7 @@ impl Shell {
             choice
         };
         Self {
+            file_icon: load(ctx, include_bytes!("../assets/quick-files.png")),
             files: files::Browser::new(!cfg!(test) && std::env::args().any(|s| s == "--files")),
             tasks: {
                 let mut monitor = tasks::Tasks::default();
@@ -928,7 +954,7 @@ impl Shell {
         let button = box_at(24., TOP_INSET, 50., 50.);
         self.glass(&p, a, button, 18);
         if !self.tour {
-            self.file_button(ui, &p, a, ink, app.language);
+            self.file_button(ui, &p, a, app.language);
         }
         let head =
             hit(ui, button, "star").on_hover_text(format!("{}   ·   Ctrl + Alt + Space", l.apps));
@@ -1256,7 +1282,7 @@ impl Shell {
                 self.gallery = if self.gallery.is_some() {
                     None
                 } else {
-                    Some(k / 10)
+                    Some(gallery_slot(k) / 10)
                 };
                 self.menu = false;
             }
@@ -1798,11 +1824,12 @@ impl Shell {
                                 self.gallery = None;
                             }
                         });
-                        self.thumbs.retain(|i, _| *i / 10 == page);
+                        self.thumbs.retain(|i, _| gallery_slot(*i) / 10 == page);
                         for row in 0..2 {
                             ui.horizontal(|ui| {
                                 for col in 0..5 {
-                                    let i = page * 10 + row * 5 + col;
+                                    let slot = page * 10 + row * 5 + col;
+                                    let i = gallery_id(slot);
                                     let tex = self
                                         .thumbs
                                         .entry(i)
@@ -1825,7 +1852,7 @@ impl Shell {
                                     ui.painter().text(
                                         pos2(r.center().x, r.bottom() - 14.),
                                         Align2::CENTER_CENTER,
-                                        format!("{:02}  {}", i + 1, place(i, app.language)),
+                                        format!("{:02}  {}", slot + 1, place(i, app.language)),
                                         FontId::proportional((width / 10.).min(15.)),
                                         ui.visuals().text_color(),
                                     );
@@ -1910,7 +1937,12 @@ impl Shell {
                 || self.zen
             {
                 self.files = files::Browser::default();
-            } else if let Some(rect) = self.files.draw(&ctx, app.language, app.demo || self.tour) {
+            } else if let Some(rect) = self.files.draw(
+                &ctx,
+                app.language,
+                app.demo || self.tour,
+                self.file_icon.id(),
+            ) {
                 self.window_glass(&ctx, rect, 22);
             }
         }
@@ -2231,7 +2263,7 @@ mod tests {
                             if tasks {
                                 shell.tasks.draw(ctx, l, true);
                             } else {
-                                shell.files.draw(ctx, l, true);
+                                shell.files.draw(ctx, l, true, shell.file_icon.id());
                             }
                         },
                     );
@@ -2252,7 +2284,7 @@ mod tests {
                         "Биремнәр диспетчеры",
                     ][l]
                 } else {
-                    ["Файлы", "Файл-влак", "Файлвлӓ", "Файллар"][l]
+                    ["Быстрый проводник", "Файл-влак", "Файлвлӓ", "Файллар"][l]
                 };
                 assert!(
                     labels.iter().any(|s| s.contains(expected)),
@@ -2335,11 +2367,21 @@ mod tests {
         assert_eq!(daily(6, 10, 1), 0)
     }
     #[test]
+    fn winter_first() {
+        let first = gallery_id(0);
+        assert_eq!(place(first, 0), "Йошкар-Ола");
+        assert!(SNOW[first]);
+        assert_eq!(restore("5", AUTO), first);
+        assert_eq!(gallery_id(1), 0);
+        assert_eq!(gallery_id(AUTO), AUTO);
+    }
+    #[test]
     fn gallery_cycle() {
         let mut value = AUTO;
         for i in 0..=AUTO {
             value = cycle(value, false);
-            assert_eq!(value, i);
+            assert_eq!(value, gallery_id(i));
+            assert_eq!(gallery_slot(value), i);
             assert_eq!(restore(&saved(i), 999), i);
             assert_eq!(cycle(cycle(i, true), false), i);
         }

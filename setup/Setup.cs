@@ -11,9 +11,9 @@ using System.Collections.Generic;
 
 [assembly: AssemblyTitle("Тиште Desktop — установка")]
 [assembly: AssemblyProduct("Тиште Desktop")]
-[assembly: AssemblyVersion("0.7.6.0")]
-[assembly: AssemblyFileVersion("0.7.6.0")]
-[assembly: AssemblyInformationalVersion("0.7.6")]
+[assembly: AssemblyVersion("0.7.7.0")]
+[assembly: AssemblyFileVersion("0.7.7.0")]
+[assembly: AssemblyInformationalVersion("0.7.7")]
 
 class Setup:Glass {
     const string Run=@"Software\Microsoft\Windows\CurrentVersion\Run";

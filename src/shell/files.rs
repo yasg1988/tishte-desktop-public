@@ -8,7 +8,7 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 const MAX: usize = 50_000;
-const TITLE: [&str; 4] = ["Файлы", "Файл-влак", "Файлвлӓ", "Файллар"];
+const TITLE: [&str; 4] = ["Быстрый проводник", "Файл-влак", "Файлвлӓ", "Файллар"];
 // Only translate Windows profile locations. Paths, user folders and filenames stay literal.
 const PLACES: &[(&str, [&str; 4])] = &[
     (
@@ -268,7 +268,13 @@ impl Browser {
         tab.go(p, true, ctx);
         self.tabs.push(tab);
     }
-    pub(super) fn draw(&mut self, ctx: &Context, l: usize, demo: bool) -> Option<Rect> {
+    pub(super) fn draw(
+        &mut self,
+        ctx: &Context,
+        l: usize,
+        demo: bool,
+        icon: TextureId,
+    ) -> Option<Rect> {
         let t = |v: [&'static str; 4]| v[l];
         let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
         if self.tabs.is_empty() {
@@ -326,7 +332,7 @@ impl Browser {
                 ui.visuals_mut().override_text_color = Some(ink);
                 ui.set_width(width);
                 ui.spacing_mut().button_padding = vec2(7., 5.);
-                glass_heading(ui, &title, &mut show);
+                glass_heading_with_icon(ui, &title, &mut show, Some(icon));
                 ScrollArea::horizontal()
                     .id_salt("file_tabs")
                     .show(ui, |ui| {
@@ -874,27 +880,15 @@ fn app_open(p: &Path) {
     desktop::open(&Target::Shortcut(p.to_owned()));
 }
 impl Shell {
-    pub(super) fn file_button(
-        &mut self,
-        ui: &mut Ui,
-        p: &Painter,
-        a: Rect,
-        ink: Color32,
-        l: usize,
-    ) {
+    pub(super) fn file_button(&mut self, ui: &mut Ui, p: &Painter, a: Rect, l: usize) {
         self.files.dark = self.settings.dark(self.current);
         let r = box_at(86., TOP_INSET, 50., 50.);
         self.glass(p, a, r, 21);
-        let c = r.center();
-        p.rect_filled(
-            Rect::from_center_size(c + vec2(0., 2.), vec2(25., 16.)),
-            3,
-            ink,
-        );
-        p.rect_filled(
-            Rect::from_center_size(c - vec2(6., 7.), vec2(12., 6.)),
-            2,
-            ink,
+        p.image(
+            self.file_icon.id(),
+            Rect::from_center_size(r.center(), vec2(34., 34.)),
+            uv(),
+            Color32::WHITE,
         );
         if hit(ui, r, "quick_files")
             .on_hover_text(format!("{}  ·  F3", TITLE[l]))
