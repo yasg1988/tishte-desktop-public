@@ -142,8 +142,10 @@ impl Shell {
         a: Rect,
         ink: Color32,
     ) {
-        let r = box_at(a.width() - 415., 22., 48., 50.);
-        self.glass(p, a, r, 23);
+        let r = box_at(a.width() - 400., tray_y(a, app) + 3., 46., 44.);
+        if self.settings.show || ui.rect_contains_pointer(r) {
+            p.rect_filled(r.shrink(2.), 20, ink.gamma_multiply(0.14));
+        }
         text(p, r.center(), "⚙", 24., ink);
         if self.settings.up.notify {
             p.circle_filled(r.right_top() + vec2(-5., 5.), 5., MINT);

@@ -242,6 +242,9 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut last = None;
         let mut expanded = false;
         let mut foreground = null_mut();
+        let mut keyboard = 0;
+        let mut keyboard_check = Instant::now();
+        paint::load_fonts();
         let mut clicked = None;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.hwnd == bar && msg.message == WM_CLOSE {
@@ -306,6 +309,15 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     continue;
                 }
                 let mut dirty = foreground != fg || last.is_none();
+                if foreground != fg
+                    || keyboard == 0
+                    || keyboard_check.elapsed() >= Duration::from_millis(160)
+                {
+                    let next = crate::lang::keyboard_id();
+                    dirty |= keyboard != next;
+                    keyboard = next;
+                    keyboard_check = Instant::now();
+                }
                 foreground = fg;
                 let mut refresh =
                     last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(800));
@@ -371,7 +383,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 let next = screen.place(Layout::for_density(sw, sh, dpi, slots, expanded, density));
                 let wide = screen.left == 0
                     && screen.top == 0
-                    && Layout::for_density(sw, sh, dpi, slots, true, density).x < 220 * dpi / 96;
+                    && Layout::for_density(sw, sh, dpi, slots, true, density).x < 464 * dpi / 96;
                 if state.wide.swap(wide, Ordering::AcqRel) != wide {
                     ctx.request_repaint();
                 }
@@ -437,6 +449,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 peek.hover(pos);
                 if dirty
                     && !(paint::Face {
+                        keyboard,
                         layout,
                         hover,
                         items: &items[page.start..page.end],

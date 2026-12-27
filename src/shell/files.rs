@@ -149,6 +149,10 @@ pub(super) struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     pins: Vec<PathBuf>,
+    dark: bool,
+    job: Option<Receiver<io::Result<PathBuf>>>,
+    status: String,
+    folder: Option<String>,
 }
 impl Browser {
     pub(super) fn new(show: bool) -> Self {
@@ -181,8 +185,43 @@ impl Browser {
         let mut show = true;
         let mut new = None;
         let mut close = None;
-        let width = (ctx.screen_rect().width() - 64.).clamp(520., 960.);
-        let height = (ctx.screen_rect().height() - 365.).clamp(145., 510.);
+        let dark = self.dark;
+        let (ink, accent, panel) = if dark {
+            (
+                Color32::from_rgb(237, 247, 255),
+                Color32::from_rgb(117, 217, 255),
+                Color32::from_rgba_unmultiplied(16, 32, 53, 224),
+            )
+        } else {
+            (
+                Color32::from_rgb(20, 38, 59),
+                Color32::from_rgb(16, 93, 158),
+                Color32::from_rgba_unmultiplied(237, 248, 255, 232),
+            )
+        };
+        if let Some(rx) = &self.job
+            && let Ok(result) = rx.try_recv()
+        {
+            self.job = None;
+            self.status = match result {
+                Ok(dest) => {
+                    for tab in &mut self.tabs {
+                        if tab.path == dest {
+                            tab.go(dest.clone(), false, ctx);
+                        }
+                    }
+                    t(["Готово", "Ямде", "Ямды", "Әзер"]).into()
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    t(["Имя занято", "Лӱм уло", "Лӹм улы", "Исем кулланыла"]).into()
+                }
+                Err(e) => e.to_string(),
+            };
+        }
+        let writable = !demo && self.job.is_none();
+        let mut action = None;
+        let width = (ctx.screen_rect().width() - 64.).clamp(340., 960.);
+        let height = (ctx.screen_rect().height() - 320.).clamp(142., 510.);
         Window::new(format!("{}   ·   F3", TITLE[l]))
             .id(Id::new("tishte-files"))
             .open(&mut show)
@@ -193,42 +232,62 @@ impl Browser {
                 Frame::window(&ctx.style())
                     .inner_margin(16)
                     .corner_radius(22)
-                    .fill(Color32::from_rgba_unmultiplied(18, 33, 51, 246))
-                    .stroke(Stroke::new(1., Color32::from_white_alpha(110))),
+                    .fill(panel)
+                    .stroke(Stroke::new(1., Color32::from_white_alpha(172))),
             )
             .show(ctx, |ui| {
-                *ui.visuals_mut() = Visuals::dark();
-                ui.visuals_mut().override_text_color = Some(Color32::from_rgb(231, 242, 255));
+                *ui.visuals_mut() = if dark {
+                    Visuals::dark()
+                } else {
+                    Visuals::light()
+                };
+                ui.visuals_mut().selection.bg_fill = accent.gamma_multiply(0.25);
+                ui.visuals_mut().widgets.inactive.corner_radius = 8.into();
+                ui.visuals_mut().override_text_color = Some(ink);
                 ui.set_width(width);
                 ui.spacing_mut().button_padding = vec2(7., 5.);
-                ui.horizontal_wrapped(|ui| {
-                    for (i, tab) in self.tabs.iter().enumerate() {
-                        let title = tab
-                            .path
-                            .file_name()
-                            .unwrap_or(tab.path.as_os_str())
-                            .to_string_lossy();
-                        if ui
-                            .selectable_label(
-                                i == self.active,
-                                fitted(ui.painter(), &title, 14., 115.),
-                            )
-                            .on_hover_text(&tab.addr)
-                            .clicked()
-                        {
-                            self.active = i;
-                        }
-                        if self.tabs.len() > 1 && ui.small_button("×").clicked() {
-                            close = Some(i);
-                        }
-                    }
-                    if ui
-                        .add_enabled(self.tabs.len() < 8, Button::new("+"))
-                        .clicked()
-                    {
-                        new = Some(self.tabs[self.active].path.clone());
-                    }
-                });
+                ScrollArea::horizontal()
+                    .id_salt("file_tabs")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, tab) in self.tabs.iter().enumerate() {
+                                let title = tab
+                                    .path
+                                    .file_name()
+                                    .unwrap_or(tab.path.as_os_str())
+                                    .to_string_lossy();
+                                if ui
+                                    .selectable_label(
+                                        i == self.active,
+                                        fitted(ui.painter(), &title, 14., 115.),
+                                    )
+                                    .on_hover_text(&tab.addr)
+                                    .clicked()
+                                {
+                                    self.active = i;
+                                }
+                                if self.tabs.len() > 1 && ui.small_button("×").clicked() {
+                                    close = Some(i);
+                                }
+                            }
+                            if ui
+                                .add_enabled(self.tabs.len() < 8, Button::new("+"))
+                                .clicked()
+                            {
+                                new = Some(self.tabs[self.active].path.clone());
+                            }
+                        });
+                    });
+                let destinations: Vec<_> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| {
+                        !tab.failed
+                            && tab.reader.is_none()
+                            && tab.path != self.tabs[self.active].path
+                    })
+                    .map(|tab| tab.path.clone())
+                    .collect();
                 let tab = &mut self.tabs[self.active];
                 tab.poll();
                 let mut target = None;
@@ -304,11 +363,12 @@ impl Browser {
                     vec2(width, height),
                     Layout::left_to_right(Align::Min),
                     |ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(158., height),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ScrollArea::vertical()
+                        if width > 610. {
+                            ui.allocate_ui_with_layout(
+                                vec2(158., height),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ScrollArea::vertical()
                                 .id_salt("locations")
                                 .max_height(height)
                                 .show(ui, |ui| {
@@ -384,9 +444,10 @@ impl Browser {
                                         }
                                     }
                                 });
-                            },
-                        );
-                        ui.add_space(4.);
+                                },
+                            );
+                            ui.add_space(4.);
+                        }
                         let rw = ui.available_width();
                         ui.allocate_ui_with_layout(
                             vec2(rw, height),
@@ -408,7 +469,7 @@ impl Browser {
                                         tab.refresh();
                                     }
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     for (i, title) in [
                                         t(["Имя", "Лӱм", "Лӹм", "Исем"]),
                                         t(["Размер", "Кугыт", "Кугыт", "Күләм"]),
@@ -459,49 +520,29 @@ impl Browser {
                                 if std::mem::take(&mut tab.scroll) {
                                     scroll = scroll.vertical_scroll_offset(0.);
                                 }
-                                scroll.show_rows(ui, 26., tab.shown.len(), |ui, range| {
+                                scroll.show_rows(ui, 30., tab.shown.len(), |ui, range| {
                                     for n in range {
                                         let entry = &tab.rows[tab.shown[n]];
                                         let (rect, b) = ui.allocate_exact_size(
-                                            vec2(rw - 16., 26.),
+                                            vec2(rw - 16., 30.),
                                             Sense::click(),
                                         );
                                         if b.hovered() {
                                             ui.painter().rect_filled(
                                                 rect,
                                                 6,
-                                                Color32::from_white_alpha(30),
+                                                accent.gamma_multiply(0.18),
                                             );
                                         }
                                         let p = ui.painter();
                                         let c = rect.left_center() + vec2(12., 0.);
-                                        if entry.dir {
-                                            p.rect_filled(
-                                                Rect::from_center_size(c, vec2(18., 12.)),
-                                                2,
-                                                Color32::GOLD,
-                                            );
-                                            p.rect_filled(
-                                                Rect::from_center_size(
-                                                    c - vec2(5., 6.),
-                                                    vec2(8., 5.),
-                                                ),
-                                                1,
-                                                Color32::GOLD,
-                                            );
-                                        } else {
-                                            p.rect_filled(
-                                                Rect::from_center_size(c, vec2(12., 16.)),
-                                                2,
-                                                Color32::LIGHT_BLUE,
-                                            );
-                                        }
+                                        draw_icon(p, c, entry);
                                         p.text(
                                             rect.left_center() + vec2(30., 0.),
                                             Align2::LEFT_CENTER,
                                             fitted(p, &entry.label, 15., rect.width() - 129.),
                                             FontId::proportional(15.),
-                                            Color32::WHITE,
+                                            ink,
                                         );
                                         if !entry.dir {
                                             p.text(
@@ -509,7 +550,7 @@ impl Browser {
                                                 Align2::RIGHT_CENTER,
                                                 size(entry.size),
                                                 FontId::proportional(13.),
-                                                Color32::LIGHT_GRAY,
+                                                ink.gamma_multiply(0.8),
                                             );
                                         }
                                         if b.double_clicked() || b.clicked_by(PointerButton::Middle)
@@ -527,7 +568,35 @@ impl Browser {
                                                 app_open(&entry.path);
                                             }
                                         }
-                                        b.context_menu(|ui| {
+                                        b.on_hover_text(&entry.label).context_menu(|ui| {
+                                            if writable && !entry.dir && !destinations.is_empty() {
+                                                ui.label(t([
+                                                    "Копировать во вкладку",
+                                                    "Вкладкыш копияш",
+                                                    "Вкладкыш копиӓш",
+                                                    "Кыстыргычка күчерү",
+                                                ]));
+                                                for dest in &destinations {
+                                                    let label = dest.to_string_lossy();
+                                                    if ui
+                                                        .button(fitted(
+                                                            ui.painter(),
+                                                            &label,
+                                                            14.,
+                                                            270.,
+                                                        ))
+                                                        .on_hover_text(label)
+                                                        .clicked()
+                                                    {
+                                                        action = Some(Operation::Copy(
+                                                            entry.path.clone(),
+                                                            dest.clone(),
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                }
+                                                ui.separator();
+                                            }
                                             if entry.dir && ui.button("+").clicked() {
                                                 new = Some(entry.path.clone());
                                                 ui.close();
@@ -547,19 +616,77 @@ impl Browser {
                                         });
                                     }
                                 });
-                                if !demo
+                                ui.horizontal_wrapped(|ui| {
+                                    if writable
+                                        && !tab.failed
+                                        && tab.reader.is_none()
+                                        && ui
+                                            .button(t(["+ Папка", "+ Папка", "+ Папка", "+ Папка"]))
+                                            .clicked()
+                                    {
+                                        self.folder = Some(String::new());
+                                    }
+                                    if !demo
+                                        && !tab.failed
+                                        && tab.reader.is_none()
+                                        && ui
+                                            .button(t([
+                                                "Открыть в Проводнике",
+                                                "Проводникышто почаш",
+                                                "Проводникышты пачаш",
+                                                "Windows аша ачу",
+                                            ]))
+                                            .clicked()
+                                    {
+                                        app_open(&tab.path);
+                                    }
+                                    if self.job.is_some() {
+                                        ui.spinner();
+                                    } else if !self.status.is_empty() {
+                                        ui.label(fitted(
+                                            ui.painter(),
+                                            &self.status,
+                                            14.,
+                                            ui.available_width().max(65.),
+                                        ))
+                                        .on_hover_text(&self.status);
+                                    }
+                                });
+                                if writable
                                     && !tab.failed
                                     && tab.reader.is_none()
-                                    && ui
-                                        .button(t([
-                                            "Открыть в Проводнике",
-                                            "Проводникышто почаш",
-                                            "Проводникышты пачаш",
-                                            "Windows аша ачу",
-                                        ]))
-                                        .clicked()
+                                    && let Some(name) = &mut self.folder
                                 {
-                                    app_open(&tab.path);
+                                    let mut close_input = false;
+                                    ui.horizontal(|ui| {
+                                        let input = ui.add(
+                                            TextEdit::singleline(name)
+                                                .desired_width(rw - 110.)
+                                                .hint_text(t([
+                                                    "Имя папки",
+                                                    "Папкан лӱмжӧ",
+                                                    "Папкын лӹмжӹ",
+                                                    "Папка исеме",
+                                                ])),
+                                        );
+                                        if (ui
+                                            .add_enabled(safe_name(name), Button::new("OK"))
+                                            .clicked()
+                                            || (input.lost_focus()
+                                                && ctx.input(|i| i.key_pressed(Key::Enter))))
+                                            && safe_name(name)
+                                        {
+                                            action = Some(Operation::Folder(
+                                                tab.path.clone(),
+                                                name.clone(),
+                                            ));
+                                            close_input = true;
+                                        }
+                                        close_input |= ui.button("×").clicked();
+                                    });
+                                    if close_input {
+                                        self.folder = None;
+                                    }
                                 }
                             },
                         );
@@ -571,6 +698,15 @@ impl Browser {
                     tab.go(p, true, ctx);
                 }
             });
+        if writable && let Some(op) = action {
+            let (tx, rx) = mpsc::channel();
+            self.job = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(op.run());
+                ctx.request_repaint();
+            });
+        }
         if let Some(i) = close {
             self.tabs.remove(i);
             if i <= self.active {
@@ -587,6 +723,87 @@ impl Browser {
         }
     }
 }
+fn safe_name(n: &str) -> bool {
+    let b = n.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+    !n.is_empty()
+        && n.trim() == n
+        && !n.ends_with('.')
+        && n.encode_utf16().count() <= 255
+        && !n.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        && !matches!(
+            b.as_str(),
+            "AUX" | "CON" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+        )
+        && !b
+            .strip_prefix("COM")
+            .or_else(|| b.strip_prefix("LPT"))
+            .is_some_and(|x| x.chars().count() == 1 && "0123456789¹²³".contains(x))
+}
+enum Operation {
+    Folder(PathBuf, String),
+    Copy(PathBuf, PathBuf),
+}
+impl Operation {
+    fn run(self) -> io::Result<PathBuf> {
+        match self {
+            Self::Folder(dir, name) => {
+                if !safe_name(&name) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                fs::create_dir(dir.join(name))?;
+                Ok(dir)
+            }
+            Self::Copy(src, dir) => {
+                use std::os::windows::ffi::OsStrExt;
+                let meta = src.symlink_metadata()?;
+                if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let name = src
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| safe_name(s))
+                    .ok_or(io::ErrorKind::InvalidInput)?;
+                let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+                let dest = wide(&dir.join(name));
+                // NUL terminated names, TRUE prevents overwriting existing files.
+                if unsafe {
+                    windows_sys::Win32::Storage::FileSystem::CopyFileW(
+                        wide(&src).as_ptr(),
+                        dest.as_ptr(),
+                        1,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(dir)
+            }
+        }
+    }
+}
+fn draw_icon(p: &Painter, c: Pos2, entry: &Row) {
+    let tile = |x, y, w, h, color| {
+        p.rect_filled(Rect::from_center_size(c + vec2(x, y), vec2(w, h)), 2, color)
+    };
+    if entry.dir {
+        tile(-5., -5., 10., 7., Color32::from_rgb(226, 146, 28));
+        tile(0., 0., 20., 13., Color32::from_rgb(226, 146, 28));
+        tile(0., 2., 20., 12., Color32::from_rgb(255, 205, 78));
+        tile(0., -3., 16., 1., Color32::from_white_alpha(175));
+    } else {
+        let color = match entry.lower.rsplit('.').next().unwrap_or_default() {
+            "jpg" | "jpeg" | "png" | "webp" | "gif" => Color32::from_rgb(139, 93, 219),
+            "pdf" | "ppt" | "pptx" => Color32::from_rgb(221, 81, 70),
+            "xls" | "xlsx" | "csv" => Color32::from_rgb(26, 157, 106),
+            _ => Color32::from_rgb(53, 138, 219),
+        };
+        tile(0., 0., 15., 19., color);
+        tile(0., -4., 9., 1.5, Color32::WHITE);
+        tile(0., 0., 9., 1.5, Color32::WHITE);
+        tile(-2., 4., 5., 1.5, Color32::WHITE);
+    }
+}
 fn app_open(p: &Path) {
     desktop::open(&Target::Shortcut(p.to_owned()));
 }
@@ -599,6 +816,7 @@ impl Shell {
         ink: Color32,
         l: usize,
     ) {
+        self.files.dark = self.settings.dark(self.current);
         let r = box_at(92., 22., 50., 50.);
         self.glass(p, a, r, 21);
         let c = r.center();
@@ -617,6 +835,7 @@ impl Shell {
             .clicked()
             || ui.input(|i| i.key_pressed(Key::F3))
         {
+            self.zen = false;
             self.files.show = !self.files.show;
             if self.files.show {
                 self.menu = false;
@@ -633,6 +852,43 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_never_replaces_existing_file() {
+        let root = std::env::temp_dir().join(format!(
+            "tishte-copy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let src = root.join("тест.txt");
+        let dst = root.join("Новая");
+        Operation::Folder(root.clone(), "Новая".into())
+            .run()
+            .unwrap();
+        fs::write(&src, b"one").unwrap();
+        let copy = || Operation::Copy(src.clone(), dst.clone()).run();
+        copy().unwrap();
+        fs::write(&src, b"two").unwrap();
+        assert_eq!(copy().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let target = dst.join("тест.txt");
+        assert_eq!(fs::read(&target).unwrap(), b"one");
+        fs::remove_file(target).unwrap();
+        fs::remove_file(src).unwrap();
+        fs::remove_dir(dst).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn safe_names() {
+        for name in [
+            "..", ".", "CON", "NUL.txt", "com1", "LPT²", "a/b", r"a\b", "a:b", "foo.", "a ", "",
+        ] {
+            assert!(!safe_name(name), "{name}");
+        }
+        assert!(safe_name("Йӱд 2026"));
+    }
     #[test]
     fn absolute_only() {
         assert!(valid(Path::new(r"C:\Users")));

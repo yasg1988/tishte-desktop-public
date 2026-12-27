@@ -2,6 +2,7 @@ mod effects;
 mod files;
 mod folders;
 mod settings;
+mod tasks;
 mod updates;
 use super::*;
 use std::collections::HashMap;
@@ -160,6 +161,14 @@ fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.))
 }
+fn tray_y(a: Rect, app: &Panel) -> f32 {
+    let crowded = app
+        .session
+        .shelf
+        .as_ref()
+        .map_or(a.width() < 1560., |s| s.wide());
+    a.height() - if crowded { 169. } else { 87. }
+}
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
@@ -185,6 +194,9 @@ fn read(name: &str) -> String {
         .unwrap_or_default()
 }
 pub struct Shell {
+    tasks: tasks::Tasks,
+    last_input: Instant,
+    wallpaper_time: f32,
     files: files::Browser,
     effects: effects::Effects,
     settings: settings::Settings,
@@ -271,6 +283,7 @@ impl Film {
 }
 impl Shell {
     pub fn start_menu(&mut self) {
+        self.tasks = tasks::Tasks::default();
         self.files = files::Browser::default();
         self.settings.show = false;
         self.menu = true;
@@ -294,6 +307,15 @@ impl Shell {
         };
         Self {
             files: files::Browser::new(!cfg!(test) && std::env::args().any(|s| s == "--files")),
+            tasks: {
+                let mut monitor = tasks::Tasks::default();
+                if !cfg!(test) && std::env::args().any(|s| s == "--tasks") {
+                    monitor.show = true;
+                }
+                monitor
+            },
+            last_input: Instant::now(),
+            wallpaper_time: 0.,
             effects: effects::Effects::default(),
             settings: settings::Settings::new(ctx, demo || tour),
             menu: false,
@@ -362,7 +384,12 @@ impl Shell {
         let scaled = size * (a.width() / size.x).max(a.height() / size.y);
         let uv = |pt: Pos2| pos2(0.5, 0.5) + (pt - a.center()) / scaled;
         let tint = self.settings.tint(self.current);
-        let alpha = if self.clear {
+        let widget = r.height() <= 140. && r.width() <= 430.;
+        let alpha = if widget && self.clear {
+            if dark { 76 } else { 84 }
+        } else if widget {
+            if dark { 128 } else { 139 }
+        } else if self.clear {
             if dark { 103 } else { 110 }
         } else if dark {
             174
@@ -382,6 +409,14 @@ impl Shell {
             eframe::epaint::RectShape::filled(r, radius, Color32::WHITE)
                 .with_texture(self.blur.id(), area),
         );
+        if widget {
+            let detail = if self.clear { 116 } else { 73 };
+            let lens = Rect::from_center_size(area.center(), area.size() * 0.96);
+            p.add(
+                eframe::epaint::RectShape::filled(r, radius, Color32::from_white_alpha(detail))
+                    .with_texture(self.bg.id(), lens),
+            );
+        }
         // Eight concentric rings sample the wallpaper along each surface normal.
         // The curve becomes steeper near the outer edge of the lens.
         let mut mesh = eframe::epaint::Mesh::with_texture(self.bg.id());
@@ -439,7 +474,21 @@ impl Shell {
             radius,
             Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], alpha),
         );
-        let shine = if dark { 27 } else { 53 };
+        let shine = if widget {
+            68
+        } else if dark {
+            27
+        } else {
+            53
+        };
+        if widget {
+            p.rect_stroke(
+                r.shrink(3.7),
+                radius.saturating_sub(4),
+                Stroke::new(1., Color32::from_black_alpha(24)),
+                StrokeKind::Inside,
+            );
+        }
         p.rect_stroke(
             r,
             radius,
@@ -513,6 +562,8 @@ impl Shell {
         };
         let pointer = ctx.pointer_hover_pos().unwrap_or(Pos2::ZERO);
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
+        let mut tasks_requested =
+            !self.tour && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11));
         if !self.tour
             && !app.demo
             && ctx.input(|i| {
@@ -525,7 +576,9 @@ impl Shell {
                 app.error = true;
             }
         }
-        if pressed(Key::Escape) && self.files.show {
+        if pressed(Key::Escape) && self.tasks.show {
+            self.tasks = tasks::Tasks::default();
+        } else if pressed(Key::Escape) && self.files.show {
             self.files = files::Browser::default();
         } else if pressed(Key::Escape) && self.effects.controls {
             self.effects.controls = false;
@@ -577,19 +630,38 @@ impl Shell {
         let ratio = (a.width() / size.x).max(a.height() / size.y);
         let crop = Rect::from_center_size(pos2(0.5, 0.5), a.size() / size / ratio);
         p.image(self.bg.id(), a, crop, Color32::WHITE);
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.last_input = Instant::now();
+        }
         if self.animate && !self.zen {
             let active =
                 ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false)) || self.tour;
             if active {
                 ctx.request_repaint_after(Duration::from_millis(
-                    if self.menu || self.settings.show || self.files.show {
+                    if !self.tour && self.last_input.elapsed() > Duration::from_secs(6) {
+                        500
+                    } else if self.menu || self.settings.show || self.files.show || self.tasks.show
+                    {
                         165
                     } else {
                         75
                     },
                 ));
             }
-            effects::wallpaper(&p, a, k, if active { t } else { 0. }, now.wHour);
+            if active && self.last_input.elapsed() < Duration::from_secs(6) {
+                self.wallpaper_time += ctx.input(|i| i.unstable_dt.clamp(0., 0.15));
+            }
+            effects::wallpaper(
+                &p,
+                a,
+                k,
+                if self.tour || self.film.is_some() {
+                    t
+                } else {
+                    self.wallpaper_time
+                },
+                now.wHour,
+            );
         }
         if !self.tour && pressed(Key::F5) {
             self.desk = if app.demo {
@@ -676,10 +748,49 @@ impl Shell {
                     open = Some(e.target)
                 }
             }
-            let tray = box_at(w - 295., 22., 271., 50.);
+            let ty = tray_y(a, app);
+            let tray = box_at(w - 450., ty, 426., 50.);
             self.glass(&p, a, tray, 25);
-            let lang = box_at(tray.left() + 4., 23., 120., 48.);
-            text(&p, lang.center(), l.name, 15., ink);
+            for x in [w - 305., w - 243., w - 175., w - 106.] {
+                p.vline(
+                    x,
+                    ty + 14. ..=ty + 36.,
+                    Stroke::new(1., ink.gamma_multiply(0.27)),
+                );
+            }
+            let lang = box_at(w - 304., ty + 1., 60., 48.);
+            text(&p, lang.center(), &l.code.to_ascii_uppercase(), 15., ink);
+            let kb = box_at(w - 242., ty + 1., 66., 48.);
+            let c = kb.center() - vec2(16., 0.);
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(18., 13.)),
+                3,
+                Stroke::new(1.3, ink),
+                StrokeKind::Inside,
+            );
+            for dx in [-5., 0., 5.] {
+                for dy in [-3., 0.] {
+                    p.circle_filled(c + vec2(dx, dy), 0.9, ink);
+                }
+            }
+            p.hline(c.x - 4. ..=c.x + 4., c.y + 3., Stroke::new(1., ink));
+            text(
+                &p,
+                kb.center() + vec2(11., 0.),
+                &lang::keyboard_code(lang::keyboard_id()),
+                14.,
+                ink,
+            );
+            ui.interact(kb, ui.id().with("keyboard-layout"), Sense::hover())
+                .on_hover_text(
+                    [
+                        "Раскладка клавиатуры",
+                        "Клавиатуре",
+                        "Клавиатура",
+                        "Клавиатура",
+                    ][app.language],
+                );
+            ctx.request_repaint_after(Duration::from_millis(250));
             if hit(ui, lang, "language")
                 .on_hover_text(
                     [
@@ -699,9 +810,9 @@ impl Shell {
                     pref("language.txt", LANGS[app.language].code)
                 }
             }
-            text(&p, pos2(w - 142., 47.), &desktop::clock(), 16., ink);
+            text(&p, pos2(w - 142., ty + 25.), &desktop::clock(), 16., ink);
             for (i, label) in ["–", "×"].iter().enumerate() {
-                let r = box_at(w - 102. + i as f32 * 36., 26., 36., 41.);
+                let r = box_at(w - 102. + i as f32 * 36., ty + 4., 36., 41.);
                 text(&p, r.center(), label, 21., ink);
                 let response = hit(ui, r, ("frame", i));
                 let response = if i == 1 && app.session.guard.is_some() {
@@ -760,34 +871,41 @@ impl Shell {
                 if hit(ui, card, "weather-card").clicked() && !app.demo && !self.tour {
                     app.extra.weather.poll(true, &app.extra.tx, &ctx)
                 }
-                let date = box_at(w - 263., 249., 239., 106.);
-                self.glass(&p, a, date, 26);
-                text(
-                    &p,
-                    date.center_top() + vec2(0., 30.),
-                    lang::weekday(now.wDayOfWeek, app.language),
-                    16.,
-                    ink,
-                );
-                text(
-                    &p,
-                    date.center() + vec2(0., 17.),
-                    &format!("{:02} . {:02} . {}", now.wDay, now.wMonth, now.wYear),
-                    23.,
-                    ink,
-                );
-                let stats = box_at(w - 263., 370., 239., 50.);
+                let stats = box_at(w - 263., 246., 239., 82.);
                 self.glass(&p, a, stats, 23);
-                text(
-                    &p,
-                    stats.center(),
-                    &format!(
-                        "CPU  {}%     RAM  {}%",
-                        app.extra.stats.cpu, app.extra.stats.ram
-                    ),
-                    15.,
-                    ink,
+                tasks_requested |= !self.tour && hit(ui, stats, "system-tasks").clicked();
+                let date = format!(
+                    "{}   ·   {:02}.{:02}.{}",
+                    lang::weekday(now.wDayOfWeek, app.language),
+                    now.wDay,
+                    now.wMonth,
+                    now.wYear
                 );
+                text(&p, stats.center_top() + vec2(0., 20.), &date, 15., ink);
+                p.hline(
+                    stats.left() + 18. ..=stats.right() - 18.,
+                    stats.top() + 36.,
+                    Stroke::new(1., ink.gamma_multiply(0.22)),
+                );
+                for (dx, label, val) in [
+                    (-54., "CPU", app.extra.stats.cpu),
+                    (54., "RAM", u64::from(app.extra.stats.ram)),
+                ] {
+                    let center = stats.center() + vec2(dx, 10.);
+                    text(&p, center, &format!("{label}  {val}%"), 14., ink);
+                    let track = Rect::from_center_size(center + vec2(0., 14.), vec2(86., 3.));
+                    p.rect_filled(track, 2, ink.gamma_multiply(0.22));
+                    if val > 0 {
+                        p.rect_filled(
+                            Rect::from_min_size(
+                                track.min,
+                                vec2((track.width() * val.min(100) as f32 / 100.).max(3.), 3.),
+                            ),
+                            2,
+                            accent,
+                        );
+                    }
+                }
             }
             let order: &[&str] = match self.workspace {
                 1 => &[
@@ -949,8 +1067,7 @@ impl Shell {
                     pref(&theme_file(self.workspace), &saved(self.choice))
                 }
             }
-            let zen = box_at(w - 82., h - 88. - lift, 57., 53.);
-            self.glass(&p, a, zen, 24);
+            let zen = box_at(w - 444., ty + 3., 44., 44.);
             text(&p, zen.center(), "F9", 15., ink);
             if hit(ui, zen, "zen").clicked() {
                 self.zen = true;
@@ -967,7 +1084,8 @@ impl Shell {
                 } else {
                     ctx.animate_bool_with_time(ui.id().with("menu-up"), self.menu, 0.22)
                 };
-                let y = (h - 550.).max(90.) + 32. * (1. - motion).powi(2);
+                let y =
+                    ((h - 550.).max(90.) + 32. * (1. - motion).powi(2)).min((ty - 434.).max(80.));
                 let panel = box_at(left, y, width, 425.);
                 let focus = ctx.animate_bool_with_time(
                     ui.id().with("folder-blur"),
@@ -1568,8 +1686,45 @@ impl Shell {
             }
         }
         self.preferences(app, &ctx);
+        if tasks_requested {
+            if self.tasks.show {
+                self.tasks = tasks::Tasks::default();
+            } else {
+                self.files = files::Browser::default();
+                self.settings.show = false;
+                self.effects.controls = false;
+                self.player = false;
+                self.zen = false;
+                self.gallery = None;
+                self.menu = false;
+                self.tasks.show = true;
+            }
+        }
+        if self.tasks.show {
+            if self.menu
+                || self.effects.controls
+                || self.gallery.is_some()
+                || self.settings.show
+                || self.files.show
+                || self.zen
+            {
+                self.tasks = tasks::Tasks::default();
+            } else {
+                self.tasks.dark = dark;
+                self.tasks.draw(&ctx, app.language, app.demo || self.tour);
+                if !self.tasks.show {
+                    self.tasks = tasks::Tasks::default();
+                }
+            }
+        }
+
         if self.files.show {
-            if self.settings.show || self.menu || self.gallery.is_some() || self.zen {
+            if self.settings.show
+                || self.effects.controls
+                || self.menu
+                || self.gallery.is_some()
+                || self.zen
+            {
                 self.files = files::Browser::default();
             } else {
                 self.files.draw(&ctx, app.language, app.demo || self.tour);
@@ -1594,6 +1749,41 @@ pub fn glass_tint(theme: usize) -> [u8; 3] {
 mod tests {
     use super::*;
     #[test]
+    fn task_monitor_shortcuts_switch_views() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        shell.start_menu();
+        for (key, show) in [
+            (Key::F11, true),
+            (Key::Escape, false),
+            (Key::F11, true),
+            (Key::F11, false),
+        ] {
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                        events: vec![Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().show(ctx, |ui| shell.draw(&mut app, ui));
+                    },
+                );
+            }
+            assert_eq!(shell.tasks.show, show);
+            assert!(!shell.menu);
+        }
+    }
+    #[test]
     fn language_button_updates_open_menu_in_place() {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1602,7 +1792,7 @@ mod tests {
         let mut shell = app.shell.take().unwrap();
         shell.start_menu();
         shell.folders.view = 1;
-        let pos = pos2(1048., 47.);
+        let pos = pos2(1006., 576.);
         let render = |app: &mut Panel, shell: &mut Shell, events: Vec<Event>| {
             ctx.run(
                 RawInput {
@@ -1640,7 +1830,7 @@ mod tests {
             for expected in [
                 LANGS[next].apps,
                 LANGS[next].windows,
-                LANGS[next].name,
+                &LANGS[next].code.to_ascii_uppercase(),
                 lang::caption(&app.apps[2], next),
             ] {
                 assert!(

@@ -82,6 +82,44 @@ pub const LANGS: [Words; 4] = [
     },
 ];
 
+pub fn keyboard_id() -> u16 {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::GetKeyboardLayout,
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() {
+            return 0;
+        }
+        let thread = GetWindowThreadProcessId(window, std::ptr::null_mut());
+        if thread == 0 {
+            return 0;
+        }
+        GetKeyboardLayout(thread) as usize as u16
+    }
+}
+pub fn keyboard_code(id: u16) -> String {
+    if id == 0 {
+        return "–".into();
+    }
+    let mut name = [0u16; 85];
+    let n = unsafe {
+        windows_sys::Win32::Globalization::LCIDToLocaleName(id.into(), name.as_mut_ptr(), 85, 0)
+    };
+    if n <= 1 {
+        return "–".into();
+    }
+    let tag = String::from_utf16_lossy(&name[..n as usize - 1]);
+    tag.split('-').next().unwrap_or("–").to_ascii_uppercase()
+}
+#[test]
+fn keyboard_locale_codes() {
+    assert_eq!(keyboard_code(0x419), "RU");
+    assert_eq!(keyboard_code(0x409), "EN");
+    assert_eq!(keyboard_code(0x444), "TT");
+    assert_eq!(keyboard_code(0), "–");
+}
 pub fn index(code: &str) -> usize {
     LANGS
         .iter()

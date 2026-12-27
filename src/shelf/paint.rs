@@ -1,4 +1,19 @@
 use super::*;
+pub(super) fn load_fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let data = include_bytes!("../../assets/TishteSans-Bold-v1100.ttf");
+        let mut count = 0;
+        unsafe {
+            AddFontMemResourceEx(
+                data.as_ptr().cast(),
+                data.len() as u32,
+                std::ptr::null(),
+                &raw mut count,
+            );
+        }
+    });
+}
 pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
     unsafe {
         let font = CreateFontW(
@@ -15,7 +30,7 @@ pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
             0,
             4,
             0,
-            w!("Segoe UI"),
+            w!("Tishte Sans"),
         );
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
@@ -65,6 +80,7 @@ fn unread(key: &str, title: &str) -> Option<u32> {
     count.parse().ok().filter(|n: &u32| *n > 0)
 }
 pub(super) struct Face<'a> {
+    pub keyboard: u16,
     pub layout: Layout,
     pub hover: i32,
     pub more: bool,
@@ -214,7 +230,30 @@ impl Face<'_> {
                 } else if i <= count {
                     continue;
                 } else if i == count + 1 {
-                    text = format!("{:02}", self.config.workspace + 1)
+                    let mid = h / 2;
+                    label(
+                        dc,
+                        RECT {
+                            top: h / 10,
+                            bottom: mid,
+                            ..cell
+                        },
+                        &format!("{:02}", self.config.workspace + 1),
+                        u / 4,
+                        ink,
+                    );
+                    label(
+                        dc,
+                        RECT {
+                            top: mid,
+                            bottom: h - h / 10,
+                            ..cell
+                        },
+                        &crate::lang::keyboard_code(self.keyboard),
+                        u * 3 / 10,
+                        ink,
+                    );
+                    continue;
                 } else if i == count + 2 {
                     text.push('◉')
                 } else {
@@ -232,13 +271,7 @@ impl Face<'_> {
                         side,
                     );
                 } else {
-                    label(
-                        dc,
-                        cell,
-                        &text,
-                        if i == count + 1 { u / 3 } else { u * 2 / 5 },
-                        ink,
-                    );
+                    label(dc, cell, &text, u * 2 / 5, ink);
                 }
                 if let Some(item) = self.items.get((i - 1) as usize) {
                     let unread = item

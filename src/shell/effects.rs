@@ -268,12 +268,11 @@ impl Shell {
             self.effects.poll(&ctx, app)
         }
         let l = app.language;
-        let cx = (w / 2.).min(w - 564.);
-        if cx < 215. {
-            return;
+        let cx = w / 2.;
+        let controls = box_at(w - 354., tray_y(a, app) + 3., 46., 44.);
+        if self.effects.controls || ui.rect_contains_pointer(controls) {
+            p.rect_filled(controls.shrink(2.), 20, ink.gamma_multiply(0.14));
         }
-        let controls = box_at(w - 353., 22., 48., 50.);
-        self.glass(&p, a, controls, 23);
         for (i, offset) in [-4., 5., -2.].iter().enumerate() {
             let y = controls.center().y + (i as f32 - 1.) * 7.;
             p.hline(
@@ -294,144 +293,147 @@ impl Shell {
             self.player = false;
             self.settings.show = false;
         }
-        let active = app.extra.timer.is_some() || app.extra.notice;
-        let song = if app.extra.notice {
-            ["Время вышло", "Жап эртен", "Жеп эртен", "Вакыт чыкты"][l].to_owned()
-        } else if let Some(end) = app.extra.timer {
-            format!(
-                "◷   {}",
-                duration(
-                    end.saturating_duration_since(Instant::now()) + Duration::from_millis(999)
+        if cx >= 282. {
+            let active = app.extra.timer.is_some() || app.extra.notice;
+            let song = if app.extra.notice {
+                ["Время вышло", "Жап эртен", "Жеп эртен", "Вакыт чыкты"][l].to_owned()
+            } else if let Some(end) = app.extra.timer {
+                format!(
+                    "◷   {}",
+                    duration(
+                        end.saturating_duration_since(Instant::now()) + Duration::from_millis(999)
+                    )
                 )
-            )
-        } else if let Some((_, s)) = &self.effects.flash {
-            s.clone()
-        } else if self.tour || app.extra.track.is_empty() {
-            LANGS[l].music.to_owned()
-        } else {
-            app.extra.track.clone()
-        };
-        let anim = if self.animate {
-            ctx.animate_bool_with_time(ui.id().with("island"), self.player, 0.2)
-        } else {
-            f32::from(self.player)
-        };
-        let wide = (244. + anim * 36.).min(2. * (cx - 92.));
-        let r = box_at(cx - wide / 2., 22., wide, 50. + anim * 112.);
-        self.glass(&p, a, r, 25);
-        let center = pos2(cx, 47.);
-        if let Some(cover) = &self.effects.cover
-            && !active
-        {
-            p.add(
-                eframe::epaint::RectShape::filled(
-                    box_at(r.left() + 11., 31., 32., 32.),
-                    8,
-                    Color32::WHITE,
-                )
-                .with_texture(cover.id(), uv()),
-            );
-        }
-        text(&p, center, &fitted(&p, &song, 15., wide - 95.), 15., ink);
-        for i in 0..5 {
-            let n = i as f32;
-            let u = if self.animate && !app.extra.track.is_empty() && ctx.input(|i| i.focused) {
-                3. + 7. * (t * 4. + n).sin().abs()
+            } else if let Some((_, s)) = &self.effects.flash {
+                s.clone()
+            } else if self.tour || app.extra.track.is_empty() {
+                LANGS[l].music.to_owned()
             } else {
-                [4., 7., 9., 5., 3.][i]
+                app.extra.track.clone()
             };
-            p.rect_filled(
-                box_at(r.right() - 38. + n * 5., 47. - u, 3., 2. * u),
-                2,
-                accent,
-            );
-        }
-        if hit(ui, box_at(r.left(), 22., wide, 50.), "music")
-            .on_hover_text(&song)
-            .clicked()
-        {
-            self.player = !self.player;
-            self.effects.controls = false;
-            self.menu = false;
-            self.settings.show = false;
-            if app.extra.notice {
-                app.extra.notice = false;
+            let anim = if self.animate {
+                ctx.animate_bool_with_time(ui.id().with("island"), self.player, 0.2)
+            } else {
+                f32::from(self.player)
+            };
+            let wide = (244. + anim * 36.).min(2. * (cx - 92.));
+            let r = box_at(cx - wide / 2., 22., wide, 50. + anim * 112.);
+            self.glass(&p, a, r, 25);
+            let center = pos2(cx, 47.);
+            if let Some(cover) = &self.effects.cover
+                && !active
+            {
+                p.add(
+                    eframe::epaint::RectShape::filled(
+                        box_at(r.left() + 11., 31., 32., 32.),
+                        8,
+                        Color32::WHITE,
+                    )
+                    .with_texture(cover.id(), uv()),
+                );
             }
-        }
-        if self.player && anim > 0.9 {
-            for (i, label) in ["|◀", "▶ II", "▶|"].iter().enumerate() {
-                let b = box_at(cx - 99. + 66. * i as f32, 72., 66., 35.);
-                if hit(ui, b, ("media", i)).clicked() && !demo {
-                    desktop::media(i)
+            text(&p, center, &fitted(&p, &song, 15., wide - 95.), 15., ink);
+            for i in 0..5 {
+                let n = i as f32;
+                let u = if self.animate && !app.extra.track.is_empty() && ctx.input(|i| i.focused) {
+                    3. + 7. * (t * 4. + n).sin().abs()
+                } else {
+                    [4., 7., 9., 5., 3.][i]
+                };
+                p.rect_filled(
+                    box_at(r.right() - 38. + n * 5., 47. - u, 3., 2. * u),
+                    2,
+                    accent,
+                );
+            }
+            if hit(ui, box_at(r.left(), 22., wide, 50.), "music")
+                .on_hover_text(&song)
+                .clicked()
+            {
+                self.player = !self.player;
+                self.effects.controls = false;
+                self.menu = false;
+                self.settings.show = false;
+                if app.extra.notice {
+                    app.extra.notice = false;
                 }
-                text(&p, b.center(), label, 16., ink);
             }
-            let timer = box_at(cx - 112., 109., 105., 29.);
-            p.rect_filled(timer, 14, Color32::from_white_alpha(43));
-            text(
-                &p,
-                timer.center(),
-                if active { "■   25:00" } else { "◷   25:00" },
-                14.,
-                ink,
-            );
-            if hit(ui, timer, "island-timer").clicked() {
-                app.extra.timer = (!active).then(|| Instant::now() + Duration::from_secs(1500));
-                app.extra.notice = false;
+            if self.player && anim > 0.9 {
+                for (i, label) in ["|◀", "▶ II", "▶|"].iter().enumerate() {
+                    let b = box_at(cx - 99. + 66. * i as f32, 72., 66., 35.);
+                    if hit(ui, b, ("media", i)).clicked() && !demo {
+                        desktop::media(i)
+                    }
+                    text(&p, b.center(), label, 16., ink);
+                }
+                let timer = box_at(cx - 112., 109., 105., 29.);
+                p.rect_filled(timer, 14, Color32::from_white_alpha(43));
+                text(
+                    &p,
+                    timer.center(),
+                    if active { "■   25:00" } else { "◷   25:00" },
+                    14.,
+                    ink,
+                );
+                if hit(ui, timer, "island-timer").clicked() {
+                    app.extra.timer = (!active).then(|| Instant::now() + Duration::from_secs(1500));
+                    app.extra.notice = false;
+                }
+                let sw = box_at(cx + 7., 109., 105., 29.);
+                p.rect_filled(sw, 14, Color32::from_white_alpha(43));
+                let run = self.effects.stopwatch;
+                let elapsed = self.effects.elapsed + run.map_or(Duration::ZERO, |s| s.elapsed());
+                text(
+                    &p,
+                    sw.center(),
+                    &format!(
+                        "{}   {}",
+                        if run.is_some() { "II" } else { "▶" },
+                        duration(elapsed)
+                    ),
+                    14.,
+                    ink,
+                );
+                let b = hit(ui, sw, "stopwatch").on_hover_text(
+                    [
+                        "Секундомер · правая кнопка сбрасывает",
+                        "Секундомер",
+                        "Секундомер",
+                        "Секундомер",
+                    ][l],
+                );
+                if b.clicked() {
+                    self.effects.elapsed = elapsed;
+                    self.effects.stopwatch = run.is_none().then(Instant::now);
+                }
+                if b.secondary_clicked() {
+                    self.effects.elapsed = Duration::ZERO;
+                    self.effects.stopwatch = None;
+                }
+                let info = self.effects.status.as_ref();
+                let power = info
+                    .and_then(|s| s.power)
+                    .map(|(v, on)| format!("{} {v}%     ", if on { "⚡" } else { "▰" }))
+                    .unwrap_or_default();
+                let dl = info.map_or(0, |s| s.downloads);
+                let volume = info
+                    .and_then(|s| s.volume)
+                    .map(|n| format!("♪   {n}%"))
+                    .unwrap_or_default();
+                text(
+                    &p,
+                    pos2(cx, 157.),
+                    &format!("{power}{volume}     ↓  {dl}"),
+                    13.,
+                    ink,
+                );
             }
-            let sw = box_at(cx + 7., 109., 105., 29.);
-            p.rect_filled(sw, 14, Color32::from_white_alpha(43));
-            let run = self.effects.stopwatch;
-            let elapsed = self.effects.elapsed + run.map_or(Duration::ZERO, |s| s.elapsed());
-            text(
-                &p,
-                sw.center(),
-                &format!(
-                    "{}   {}",
-                    if run.is_some() { "II" } else { "▶" },
-                    duration(elapsed)
-                ),
-                14.,
-                ink,
-            );
-            let b = hit(ui, sw, "stopwatch").on_hover_text(
-                [
-                    "Секундомер · правая кнопка сбрасывает",
-                    "Секундомер",
-                    "Секундомер",
-                    "Секундомер",
-                ][l],
-            );
-            if b.clicked() {
-                self.effects.elapsed = elapsed;
-                self.effects.stopwatch = run.is_none().then(Instant::now);
-            }
-            if b.secondary_clicked() {
-                self.effects.elapsed = Duration::ZERO;
-                self.effects.stopwatch = None;
-            }
-            let info = self.effects.status.as_ref();
-            let power = info
-                .and_then(|s| s.power)
-                .map(|(v, on)| format!("{} {v}%     ", if on { "⚡" } else { "▰" }))
-                .unwrap_or_default();
-            let dl = info.map_or(0, |s| s.downloads);
-            let volume = info
-                .and_then(|s| s.volume)
-                .map(|n| format!("♪   {n}%"))
-                .unwrap_or_default();
-            text(
-                &p,
-                pos2(cx, 157.),
-                &format!("{power}{volume}     ↓  {dl}"),
-                13.,
-                ink,
-            );
         }
         if self.effects.controls {
-            let card = box_at(w - 293., 90., 269., 336.);
+            let dy = tray_y(a, app) - 438.;
+            let card = box_at(w - 293., 90. + dy, 269., 336.);
             self.glass(&p, a, card, 26);
-            text(&p, pos2(card.center().x, 117.), title, 18., ink);
+            text(&p, pos2(card.center().x, 117. + dy), title, 18., ink);
             let rows = [
                 ("Wi-Fi", "network-wifi"),
                 ("Bluetooth", "bluetooth"),
@@ -446,7 +448,7 @@ impl Shell {
             for (i, (label, link)) in rows.into_iter().enumerate() {
                 let tile = box_at(
                     card.left() + 13. + (i % 2) as f32 * 125.,
-                    143. + (i / 2) as f32 * 52.,
+                    143. + dy + (i / 2) as f32 * 52.,
                     117.,
                     44.,
                 );
@@ -462,7 +464,7 @@ impl Shell {
                         !desktop::open(&Target::Shortcut(format!("ms-settings:{link}").into()));
                 }
             }
-            let track = box_at(card.left() + 20., 304., card.width() - 40., 28.);
+            let track = box_at(card.left() + 20., 304. + dy, card.width() - 40., 28.);
             if let Some(level) = self.effects.status.as_ref().and_then(|s| s.volume) {
                 let b = ui.interact(track, ui.id().with("volume"), Sense::click_and_drag());
                 let level = if (b.dragged() || b.drag_stopped() || b.clicked())
@@ -489,7 +491,7 @@ impl Shell {
                 }
                 text(
                     &p,
-                    pos2(card.center().x, 349.),
+                    pos2(card.center().x, 349. + dy),
                     &format!("♪   {level}%"),
                     14.,
                     ink,
@@ -497,7 +499,7 @@ impl Shell {
             }
             text(
                 &p,
-                pos2(card.center().x, 381.),
+                pos2(card.center().x, 381. + dy),
                 &format!(
                     "CPU  {}%    RAM  {}%",
                     app.extra.stats.cpu, app.extra.stats.ram
@@ -507,7 +509,7 @@ impl Shell {
             );
             text(
                 &p,
-                pos2(card.center().x, 404.),
+                pos2(card.center().x, 404. + dy),
                 &format!("C:   {} GB", app.extra.stats.disk),
                 13.,
                 ink,

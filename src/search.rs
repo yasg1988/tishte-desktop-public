@@ -72,59 +72,10 @@ pub fn results<'a>(
     found.sort_by_key(|e| e.0);
     found.into_iter().map(|(_, e)| e).collect()
 }
-#[derive(Default)]
-pub struct Files {
-    query: String,
-    due: Option<Instant>,
-    rx: Option<mpsc::Receiver<Vec<Entry>>>,
-    cancel: Arc<AtomicBool>,
-    pub hits: Vec<Entry>,
-}
-impl Drop for Files {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed)
-    }
-}
-impl Files {
-    pub fn update(&mut self, q: &str, ctx: &eframe::egui::Context) {
-        let q = q.trim().to_lowercase();
-        if self.query != q {
-            self.query = q;
-            self.cancel.store(true, Ordering::Relaxed);
-            self.rx = None;
-            self.hits.clear();
-            self.due = (self.query.chars().count() >= 3 && self.query.len() <= 128)
-                .then(|| Instant::now() + Duration::from_millis(300));
-        }
-        if let Some(due) = self.due {
-            if Instant::now() < due {
-                ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
-                return;
-            }
-            self.due = None;
-            let (tx, rx) = mpsc::sync_channel(1);
-            self.rx = Some(rx);
-            self.cancel = Arc::default();
-            let cancel = self.cancel.clone();
-            let request = self.query.clone();
-            let context = ctx.clone();
-            let _ = std::thread::Builder::new()
-                .name("Tishte local documents".into())
-                .spawn(move || {
-                    let hits = local_files(&request, &cancel);
-                    if tx.send(hits).is_ok() {
-                        context.request_repaint();
-                    }
-                });
-        }
-        if let Some(rx) = &self.rx
-            && let Ok(hits) = rx.try_recv()
-        {
-            self.rx = None;
-            self.hits = hits;
-        }
-    }
-}
+mod index;
+use crate::desktop::Target;
+pub use index::{Files, validate};
+
 fn local_meta(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -160,97 +111,6 @@ pub fn allowed(p: &std::path::Path) -> bool {
             | "jpeg"
     )
 }
-pub fn validate(e: &Entry) -> bool {
-    let Target::Shortcut(p) = &e.target else {
-        return false;
-    };
-    p.symlink_metadata().is_ok_and(|m| {
-        local_meta(&m)
-            && if e.title.ends_with(" /") {
-                m.is_dir()
-            } else {
-                m.is_file() && allowed(p)
-            }
-    }) && p.canonicalize().is_ok_and(|v| v == *p)
-}
-fn local_files(q: &str, cancel: &AtomicBool) -> Vec<Entry> {
-    let mut hits = Vec::new();
-    let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
-        return hits;
-    };
-    if !matches!(profile.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
-    {
-        return hits;
-    }
-    let mut queue: std::collections::VecDeque<_> = ["Documents", "Desktop", "Downloads"]
-        .into_iter()
-        .filter_map(|n| {
-            let p = profile.join(n);
-            if !p.symlink_metadata().is_ok_and(|m| local_meta(&m)) {
-                return None;
-            }
-            Some((p.canonicalize().ok()?, 0))
-        })
-        .collect();
-    let end = Instant::now() + Duration::from_secs(2);
-    let mut budget = 15_000;
-    while let Some((dir, depth)) = queue.pop_front() {
-        if cancel.load(Ordering::Relaxed) || Instant::now() >= end {
-            break;
-        }
-        if !dir.symlink_metadata().is_ok_and(|m| local_meta(&m)) {
-            continue;
-        }
-        let Ok(files) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for f in files.flatten() {
-            if cancel.load(Ordering::Relaxed)
-                || hits.len() >= 24
-                || budget == 0
-                || Instant::now() >= end
-            {
-                return hits;
-            }
-            budget -= 1;
-            let Ok(meta) = f.metadata() else { continue };
-            if !local_meta(&meta) {
-                continue;
-            }
-            let title = f.file_name().to_string_lossy().into_owned();
-            if meta.is_dir()
-                && depth < 4
-                && !matches!(title.as_str(), "node_modules" | "target" | ".git")
-            {
-                queue.push_back((f.path(), depth + 1))
-            }
-            if !title.to_lowercase().contains(q) {
-                continue;
-            }
-            if meta.is_dir() || allowed(&f.path()) {
-                hits.push(Entry {
-                    title: if meta.is_dir() {
-                        format!("{title} /")
-                    } else {
-                        title
-                    },
-                    target: Target::Shortcut(f.path()),
-                })
-            }
-        }
-    }
-    hits
-}
-use crate::desktop::Target;
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    time::{Duration, Instant},
-};
 pub fn command(q: &str, l: usize) -> Option<Entry> {
     let (title, url) = match q.trim().to_lowercase().as_str() {
         "скрин"
