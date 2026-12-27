@@ -333,6 +333,51 @@ pub(super) fn draggable(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, drag: Dr
 pub(super) fn app_drag(e: &Entry) -> Drag {
     Drag::App(key(e))
 }
+// Shape both lines together so the brand and its translated description
+// can wrap independently. Reserve the measured height before placing icons.
+pub(super) fn folder_label(
+    p: &Painter,
+    width: f32,
+    name: &str,
+    detail: &str,
+    ink: Color32,
+    header: bool,
+) -> std::sync::Arc<eframe::egui::Galley> {
+    let sizes = if header {
+        [22., 19., 17., 15.]
+    } else {
+        [13., 12.5, 12., 11.5]
+    };
+    for (index, size) in sizes.into_iter().enumerate() {
+        let font = if header {
+            FontId::new(size, FontFamily::Name("bold".into()))
+        } else {
+            FontId::proportional(size)
+        };
+        let mut job = eframe::egui::text::LayoutJob::simple(name.to_owned(), font, ink, width);
+        job.halign = Align::Center;
+        job.wrap.break_anywhere = false;
+        if !detail.is_empty() {
+            job.append(
+                &format!("\n{detail}"),
+                0.,
+                TextFormat::simple(
+                    FontId::proportional(size.min(12.)),
+                    ink.gamma_multiply(0.86),
+                ),
+            );
+        }
+        let last = index + 1 == sizes.len();
+        if last {
+            job.wrap.max_rows = if header { 2 } else { 4 };
+        }
+        let galley = p.layout_job(job);
+        if last || galley.size().y <= if header { 46. } else { 51. } {
+            return galley;
+        }
+    }
+    unreachable!()
+}
 impl Shell {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn tile(
@@ -363,10 +408,14 @@ impl Shell {
         } else {
             [(2, 2), (3, 3), (4, 3)][size]
         };
-        let side = (r.width() - 12.).min(r.height() - 38.);
+        let mut name = self.folders.name(id, lang);
+        let role = self.folders.description(id, lang);
+        let caption = folder_label(p, r.width() - 10., &name, role, ink, false);
+        let label_space = (caption.size().y + 6.).clamp(38., 64.);
+        let side = (r.width() - 24.).min(r.height() - label_space);
         let w = side * [0.82, 1., 1.][size];
         let h = if nx == 4 { w * 0.75 } else { w };
-        let tile = Rect::from_center_size(r.center() - vec2(0., 18.), vec2(w, h));
+        let tile = Rect::from_center_size(pos2(r.center().x, r.top() + side / 2. + 1.), vec2(w, h));
         let color = self.folders.data["colors"][&k].as_u64().unwrap_or(0).min(3) as usize;
         let b = draggable(ui, r, ("folder", id), Drag::Folder(id));
         let tint = [
@@ -386,15 +435,37 @@ impl Shell {
             Stroke::new(1.3, Color32::from_white_alpha(160)),
             StrokeKind::Inside,
         );
-        let mut name = self.folders.name(id, lang);
-        let role = self.folders.description(id, lang);
         let full = format!("{}  ·  {}", name, apps.len());
         let b = b.on_hover_text(if role.is_empty() {
             full.clone()
         } else {
             format!("{role} · {full}")
         });
-        tile_caption(p, r, &full, role, ink);
+        let painter = p.with_clip_rect(r);
+        let y = r.bottom() - (label_space + caption.size().y) / 2.;
+        painter.galley(pos2(r.center().x, y), caption, ink);
+        // Keep the count off the text baseline, including double-digit counts.
+        let count = apps.len().to_string();
+        let badge_width = (12. + 7. * count.len() as f32).max(20.);
+        let center = pos2(
+            (tile.right() + 3.).min(r.right() - badge_width / 2. - 2.),
+            tile.top() + 9.,
+        );
+        let badge = Rect::from_center_size(center, vec2(badge_width, 18.));
+        painter.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(28, 36, 55, 218));
+        painter.rect_stroke(
+            badge,
+            9,
+            Stroke::new(1., Color32::from_white_alpha(135)),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            count,
+            FontId::proportional(11.),
+            Color32::WHITE,
+        );
         let mut enter = b.clicked();
         b.context_menu(|ui| {
             if ui.text_edit_singleline(&mut name).changed() {
@@ -489,6 +560,57 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check_folder_layout(labels: &[(String, String)]) {
+        let ctx = Context::default();
+        let mut defs = FontDefinitions::default();
+        crate::shell::fonts(&mut defs);
+        ctx.set_fonts(defs);
+        for scale in [1., 1.25, 1.5, 2.] {
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                let p = ctx.debug_painter();
+                for menu in [760., 880., 960.] {
+                    let width = (menu - 32.) / 6. - 10.;
+                    for (name, detail) in labels {
+                        let g = folder_label(&p, width, name, detail, Color32::WHITE, false);
+                        assert!(
+                            !g.elided && g.size().x <= width + 1. && g.size().y <= 60.,
+                            "{name} / {detail} at {width} x {scale}: {:?}",
+                            g.size()
+                        );
+                        let head = format!("‹   {detail} · {name}");
+                        let h = folder_label(&p, menu - 402., &head, "", Color32::WHITE, true);
+                        assert!(
+                            !h.elided && h.size().y <= 48.,
+                            "header {head} at {menu} x {scale}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+    #[test]
+    fn folder_captions_wrap_without_losing_endings() {
+        let mut labels = vec![];
+        for l in 0..4 {
+            for raw in [
+                "Telegram Desktop",
+                "Visual Studio 2026",
+                "Windows PowerShell",
+                "Application Verifier (X64)",
+                "Windows App Certification Kit",
+                "Windows Software Development Kit",
+                "Accessibility",
+                "Средства Microsoft Office",
+            ] {
+                labels.push((
+                    lang::folder_label(raw, l).to_string(),
+                    lang::product_role(raw, l).to_string(),
+                ));
+            }
+        }
+        check_folder_layout(&labels);
+    }
     #[test]
     fn brand_folders_explain_their_contents_in_each_language() {
         let mut f = Folders::new(true);
@@ -540,9 +662,14 @@ mod tests {
         let apps = desktop::menu_programs(desktop::programs());
         let mut items = apps.iter().collect();
         f.groups(&mut items);
+        let mut labels = vec![];
         for id in f.native.keys() {
+            for l in 0..4 {
+                labels.push((f.name(*id, l), f.description(*id, l).to_owned()));
+            }
             println!("folder {:?}", [0, 1, 2, 3].map(|l| f.heading(*id, l)));
         }
+        check_folder_layout(&labels);
         for e in apps {
             println!("app {:?}", [0, 1, 2, 3].map(|l| lang::tooltip(&e, l)));
         }

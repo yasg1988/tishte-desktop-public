@@ -1090,7 +1090,7 @@ impl Shell {
                 ctx.animate_bool_with_time(ui.id().with("menu-up"), false, 0.22);
             }
             if self.menu {
-                let width = 824f32.min(w - 20.);
+                let width = 960f32.min(w - 20.);
                 let left = ((w - width) * 0.5 - if w > 1060. { 36. } else { 0. }).max(0.);
                 let motion = if self.tour {
                     ((t % 4. - 1.05) * 4.).clamp(0., 1.)
@@ -1117,19 +1117,24 @@ impl Shell {
                 self.glass(&p, a, panel, 34);
                 if let Some(id) = self.folders.active {
                     let back = box_at(left + 16., y + 16., width - 390., 44.);
-                    text(
+                    let heading = self.folders.heading(id, app.language);
+                    let label = folders::folder_label(
                         &p,
-                        back.center(),
-                        &fitted(
-                            &p,
-                            &format!("‹   {}", self.folders.heading(id, app.language)),
-                            22.,
-                            back.width(),
-                        ),
-                        22.,
+                        back.width() - 12.,
+                        &format!("‹   {heading}"),
+                        "",
+                        ink,
+                        true,
+                    );
+                    p.with_clip_rect(back.expand(2.)).galley(
+                        pos2(back.center().x, back.center().y - label.size().y / 2.),
+                        label,
                         ink,
                     );
-                    if hit(ui, back, "back-folder").clicked() {
+                    if hit(ui, back, "back-folder")
+                        .on_hover_text(heading)
+                        .clicked()
+                    {
                         self.page = self.folders.back();
                         app.query.clear();
                     }
@@ -2044,7 +2049,7 @@ mod tests {
             app.language = i;
             let labels = render(&mut app, &mut shell);
             assert!(
-                labels.contains(&format!("{}  ·  2", shell.folders.name(id, i))),
+                labels.contains(&shell.folders.name(id, i)) && labels.contains(&"2".to_string()),
                 "{labels:?}"
             );
         }
