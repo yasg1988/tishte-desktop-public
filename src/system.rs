@@ -200,7 +200,7 @@ pub fn wallpaper() -> Option<Color32> {
 pub enum Update {
     Tint(Color32),
     Track(String),
-    Weather(String),
+    Weather(Option<(u64, f64)>),
     Folder(bool),
 }
 pub fn worker(tx: mpsc::Sender<Update>) {
@@ -239,31 +239,6 @@ pub fn worker(tx: mpsc::Sender<Update>) {
         }
     });
 }
-pub fn weather(tx: mpsc::Sender<Update>) {
-    thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        let request = || -> Option<String> {
-            let curl = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
-                .join(r"System32\curl.exe");
-            let response = std::process::Command::new(curl)
-              .creation_flags(0x08000000) // CREATE_NO_WINDOW
-              .args(["-q","-fsS","--max-time","10","--max-filesize","65536",
-                "https://api.open-meteo.com/v1/forecast?latitude=56.63&longitude=47.89&current=temperature_2m"])
-              .output().ok()?;
-            if !response.status.success() {
-                return None;
-            }
-            let json: serde_json::Value = serde_json::from_slice(&response.stdout).ok()?;
-            Some(format!(
-                "{:+.0} °C",
-                json["current"]["temperature_2m"].as_f64()?
-            ))
-        };
-        let result = request();
-        let _ = tx.send(Update::Weather(result.unwrap_or_else(|| "— °C".into())));
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,18 +249,5 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         stats.refresh();
         assert!(stats.cpu <= 100 && stats.ram > 0 && stats.ram <= 100);
-    }
-    #[test]
-    #[ignore = "explicit Open-Meteo check for the fixed Yoshkar-Ola location"]
-    fn live_weather() {
-        let (tx, rx) = mpsc::channel();
-        weather(tx);
-        let Update::Weather(value) = rx.recv_timeout(Duration::from_secs(20)).unwrap() else {
-            panic!()
-        };
-        assert!(
-            value.ends_with(" °C") && value.chars().any(|c| c.is_ascii_digit()),
-            "No live temperature returned"
-        );
     }
 }

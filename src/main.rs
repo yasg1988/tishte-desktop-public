@@ -10,6 +10,7 @@ mod shell;
 mod startup;
 mod system;
 mod taskbar;
+mod weather;
 use desktop::{Entry, Target};
 use eframe::egui::*;
 use lang::LANGS;
@@ -229,6 +230,7 @@ impl eframe::App for Panel {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(900));
         self.extra.refresh();
+        self.extra.weather.poll(false, &self.extra.tx, ctx);
         if self.session.requested {
             ctx.request_repaint();
         }

@@ -746,24 +746,19 @@ impl Shell {
                 text(
                     &p,
                     card.center() + vec2(0., 2.),
-                    &app.extra.weather,
+                    &app.extra.weather.temperature(app.language),
                     30.,
                     ink,
                 );
                 text(
                     &p,
                     card.center_bottom() - vec2(0., 23.),
-                    "Open-Meteo   ↻",
+                    &app.extra.weather.status(),
                     13.,
                     ink,
                 );
-                if hit(ui, card, "weather-card").clicked()
-                    && !app.demo
-                    && !self.tour
-                    && app.extra.weather != "…"
-                {
-                    app.extra.weather = "…".into();
-                    system::weather(app.extra.tx.clone())
+                if hit(ui, card, "weather-card").clicked() && !app.demo && !self.tour {
+                    app.extra.weather.poll(true, &app.extra.tx, &ctx)
                 }
                 let date = box_at(w - 263., 249., 239., 106.);
                 self.glass(&p, a, date, 26);

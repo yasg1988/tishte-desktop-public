@@ -10,7 +10,7 @@ pub struct Extra {
     pub pins: BTreeSet<PathBuf>,
     pub stats: Stats,
     pub track: String,
-    pub weather: String,
+    pub weather: weather::Weather,
     pub folder: Option<bool>,
     pub home: Option<PathBuf>,
     pub timer: Option<Instant>,
@@ -66,11 +66,7 @@ impl Extra {
             } else {
                 String::new()
             },
-            weather: if demo {
-                "−7 °C".into()
-            } else {
-                "— °C".into()
-            },
+            weather: weather::Weather::new(demo),
             folder: None,
             home,
             timer: None,
@@ -109,7 +105,7 @@ impl Extra {
             match update {
                 Update::Tint(c) => self.tint = c,
                 Update::Track(t) => self.track = t,
-                Update::Weather(w) => self.weather = w,
+                Update::Weather(w) => self.weather.finish(w),
                 Update::Folder(v) => {
                     self.folder = Some(v);
                     self.next_check = Instant::now() + Duration::from_secs(60);
@@ -285,16 +281,17 @@ impl Panel {
             ui,
             r(24., 328., 305.),
             "weather",
-            &format!("Йошкар-Ола  ·  {}    ↻", self.extra.weather),
+            &format!(
+                "Йошкар-Ола  ·  {}    ↻",
+                self.extra.weather.compact(self.language)
+            ),
             false,
         )
         .on_hover_text("Open-Meteo · 56.63, 47.89")
         .clicked()
             && !self.demo
-            && self.extra.weather != "…"
         {
-            self.extra.weather = "…".into();
-            system::weather(self.extra.tx.clone());
+            self.extra.weather.poll(true, &self.extra.tx, ui.ctx());
         }
         if tile(
             ui,
