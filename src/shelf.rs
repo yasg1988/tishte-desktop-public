@@ -101,11 +101,16 @@ impl Drop for Shelf {
     }
 }
 
-// Start plus a six-unit tray. The clock occupies two of eleven segments.
-const FIXED_SLOTS: i32 = 7;
-fn tray_bounds(index: i32, u: i32) -> (i32, i32) {
+// Lay out app icons and controls independently. Preserve a click-through gap.
+fn spacing(sw: i32, dpi: i32) -> (i32, i32, i32) {
+    let margin = (24 * dpi / 96).min(sw / 40).max(12);
+    let gap = (24 * dpi / 96).min(sw / 36).max(12);
+    let tray = (492 * dpi / 96).min(sw * 43 / 100);
+    (margin, gap, tray)
+}
+fn tray_bounds(index: i32, width: i32) -> (i32, i32) {
     let start = index + i32::from(index > 6);
-    let edge = |part: i32| part * (FIXED_SLOTS - 1) * u / 11;
+    let edge = |part: i32| part * width / 11;
     (edge(start), edge(start + 1 + i32::from(index == 6)))
 }
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -116,6 +121,9 @@ struct Layout {
     width: i32,
     height: i32,
     unit: i32,
+    stride: i32,
+    apps_width: i32,
+    tray_start: i32,
 }
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 struct Page {
@@ -130,7 +138,8 @@ impl Page {
         Self::for_density(sw, dpi, len, index, Density::Standard)
     }
     fn for_density(sw: i32, dpi: i32, len: usize, index: usize, density: Density) -> Self {
-        let capacity = ((sw - 24) / density.min(dpi) - FIXED_SLOTS).max(2) as usize;
+        let (margin, gap, tray) = spacing(sw, dpi);
+        let capacity = ((sw - 2 * margin - gap - tray) / density.min(dpi) - 1).max(2) as usize;
         let more = len > capacity;
         let size = capacity - usize::from(more);
         let start = (index % len.div_ceil(size).max(1)) * size;
@@ -159,25 +168,41 @@ impl Layout {
         density: Density,
     ) -> Self {
         let scale = dpi.max(96).min((sw / 13).max(48));
-        let available = sw - 24;
-        let unit = density
-            .unit(scale)
-            .min(available / (count + FIXED_SLOTS))
-            .max(1);
-        // Never let the minimized handle bleed into a monitor below.
-        let height = if expanded { unit * 5 / 4 } else { 10 };
-        let width = if expanded {
-            (count + FIXED_SLOTS) * unit
+        let (margin, gap, tray) = spacing(sw, dpi);
+        let max_stride = ((sw - 2 * margin - gap - tray) / (count + 1)).max(1);
+        let unit = density.unit(scale).min(max_stride);
+        let stride = if expanded {
+            (unit * 3 / 2).min(max_stride)
         } else {
-            unit * 3
+            unit
         };
+        let height = if expanded { unit * 5 / 4 } else { 10 };
+        let apps_width = if expanded {
+            (count + 1) * stride
+        } else {
+            3 * unit
+        };
+        let x = if expanded {
+            ((sw - apps_width) / 2).min(sw - margin - tray - gap - apps_width)
+        } else {
+            (sw - apps_width) / 2
+        };
+        let width = if expanded {
+            sw - margin - x
+        } else {
+            apps_width
+        };
+        let tray_start = if expanded { width - tray } else { width };
         Self {
             screen: Screen {
                 width: sw,
                 height: sh,
                 ..Default::default()
             },
-            x: (sw - width) / 2,
+            x,
+            stride,
+            apps_width,
+            tray_start,
             y: if expanded {
                 sh - height - unit / 3
             } else {
@@ -191,13 +216,16 @@ impl Layout {
     fn hit(self, x: i32, y: i32) -> i32 {
         if x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height {
             let local = x - self.x;
-            let base = self.width / self.unit - FIXED_SLOTS + 1;
-            if base <= 0 || local < base * self.unit {
-                return local / self.unit;
+            if local < self.apps_width {
+                return local / self.stride;
             }
-            let offset = local - base * self.unit;
+            if local < self.tray_start {
+                return -1;
+            }
+            let base = self.apps_width / self.stride;
+            let offset = local - self.tray_start;
             (0..10)
-                .find(|&j| offset < tray_bounds(j, self.unit).1)
+                .find(|&j| offset < tray_bounds(j, self.width - self.tray_start).1)
                 .map_or(-1, |j| base + j)
         } else {
             -1
@@ -656,15 +684,21 @@ mod tests {
                 assert_eq!(l.hit(l.x - 1, l.y), -1);
                 assert_eq!(l.hit(l.x + l.width, l.y), -1);
                 assert_eq!(l.hit(l.x, l.y + l.height), -1);
-                let left = l.x + (count + 1) * l.unit;
+                let left = l.x + l.tray_start;
+                assert!(l.tray_start > l.apps_width);
+                assert_eq!(l.hit(l.x + l.apps_width, l.y + l.height / 2), -1);
+                assert_eq!(l.hit(left - 1, l.y + l.height / 2), -1);
                 for j in 0..10 {
-                    let (start, end) = tray_bounds(j, l.unit);
+                    let (start, end) = tray_bounds(j, l.width - l.tray_start);
                     for x in [start, end - 1] {
                         assert_eq!(l.hit(left + x, l.y + l.height / 2), count + 1 + j);
                     }
                 }
                 for i in 0..=count {
-                    assert_eq!(l.hit(l.x + i * l.unit + l.unit / 2, l.y + l.height / 2), i);
+                    assert_eq!(
+                        l.hit(l.x + i * l.stride + l.stride / 2, l.y + l.height / 2),
+                        i
+                    );
                 }
             }
         }
@@ -690,6 +724,15 @@ mod tests {
                 assert_eq!(seen, (0..n).collect::<Vec<_>>());
             }
         }
+    }
+    #[test]
+    fn wide_desktop_separates_apps_and_tray() {
+        let l = Layout::new(1920, 1080, 96, 7, true);
+        assert_eq!(l.apps_width, 768);
+        assert_eq!(l.x + l.apps_width / 2, 960);
+        assert_eq!(l.x + l.width, 1896);
+        assert_eq!(l.width - l.tray_start, 492);
+        assert!(l.tray_start - l.apps_width >= 24);
     }
     #[test]
     fn minimized_handle() {

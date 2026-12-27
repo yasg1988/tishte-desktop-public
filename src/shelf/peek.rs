@@ -158,7 +158,7 @@ impl Peek {
         }
         self.grid = grid;
         let (w, h) = (grid.width(), grid.height());
-        let x = (l.x + self.index * l.unit + l.unit / 2 - w / 2)
+        let x = (l.x + self.index * l.stride + l.stride / 2 - w / 2)
             .clamp(l.screen.left, l.screen.left + sw - w);
         let y = l.y - h - 6;
         self.rect = RECT {

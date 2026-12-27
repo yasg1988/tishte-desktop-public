@@ -266,13 +266,16 @@ impl Face<'_> {
             let [r, g, b] = crate::shell::glass_tint(self.config.theme);
             let dark = r < 128;
             let ink = if dark { 0xffffff } else { 0x402510 };
-            let count = w / u - super::FIXED_SLOTS;
-            let tray = (count + 1) * u;
+            let stride = self.layout.stride;
+            let apps = self.layout.apps_width;
+            let count = apps / stride - 1;
+            let tray = self.layout.tray_start;
+            let tray_width = w - tray;
             let hover_x = if self.expanded && self.hover > count {
-                let (l, r) = super::tray_bounds(self.hover - count - 1, u);
+                let (l, r) = super::tray_bounds(self.hover - count - 1, tray_width);
                 tray + (l + r) / 2
             } else {
-                self.hover * u + u / 2
+                self.hover * stride + stride / 2
             };
             let fg = GetForegroundWindow() as isize;
             let accent = if dark { 0xe9ff85 } else { 0x451592 };
@@ -280,7 +283,14 @@ impl Face<'_> {
             // Premultiplied tint, thin rim and reflected light over the system backdrop.
             for y in 0..h {
                 for x in 0..w {
-                    let dx = (h / 2 - x.min(w - 1 - x)).max(0) as f32;
+                    let boundary = if x < apps {
+                        x.min(apps - 1 - x)
+                    } else if x >= tray {
+                        (x - tray).min(w - 1 - x)
+                    } else {
+                        continue;
+                    };
+                    let dx = (h / 2 - boundary).max(0) as f32;
                     let dy = (h / 2 - y.min(h - 1 - y)) as f32;
                     let edge = h as f32 * 0.5 - dx.hypot(dy);
                     let distance = ((x - hover_x) as f32).hypot(dy);
@@ -302,22 +312,18 @@ impl Face<'_> {
                     // Keep the monochrome app mark readable on night themes.
                     let halo = if dark
                         && self.expanded
+                        && x < apps
                         && self
                             .items
-                            .get((x / u - 1) as usize)
+                            .get((x / stride - 1) as usize)
                             .is_some_and(|item| item.key == "chatgpt")
                     {
-                        let radius = ((x % u - u / 2) as f32).hypot(dy) / u as f32;
+                        let radius = ((x % stride - stride / 2) as f32).hypot(dy) / u as f32;
                         ((0.51 - radius) * 1100.).clamp(0., 165.) as i32
                     } else {
                         0
                     };
-                    let divider = if self.expanded && x == tray && y > h / 4 && y < 3 * h / 4 {
-                        75
-                    } else {
-                        0
-                    };
-                    let light = (divider + gleam + (h - y) * 32 / h + hot + halo).min(235);
+                    let light = (gleam + (h - y) * 32 / h + hot + halo).min(235);
                     let alpha = ((if self.config.clear {
                         if dark { 143 } else { 155 }
                     } else {
@@ -342,7 +348,7 @@ impl Face<'_> {
                 FillRect(dc, &line, dot);
             }
             for i in 0..if self.expanded { count + 1 } else { 0 } {
-                let x = i * u;
+                let x = i * stride + (stride - u) / 2;
                 let cell = RECT {
                     left: x,
                     top: 0,
@@ -454,7 +460,7 @@ impl Face<'_> {
             if self.expanded {
                 let [red, green, blue, _] = ink.to_le_bytes();
                 for index in 0..10 {
-                    let (l, r) = super::tray_bounds(index, u);
+                    let (l, r) = super::tray_bounds(index, tray_width);
                     let cell = RECT {
                         left: tray + l,
                         top: 0,
@@ -484,7 +490,7 @@ impl Face<'_> {
                 }
                 // Batch GDI labels after direct pixel writes.
                 for index in [4, 5, 6] {
-                    let (l, r) = super::tray_bounds(index, u);
+                    let (l, r) = super::tray_bounds(index, tray_width);
                     let text = match index {
                         4 => ["RU", "MHR", "MRJ", "TT"]
                             .get(self.config.language)
@@ -517,12 +523,14 @@ impl Face<'_> {
             }
             // Fade the rounded edge down to transparent pixels outside the capsule.
             for y in 0..h {
+                pixels[(y * w + apps) as usize..(y * w + tray) as usize].fill(0);
                 for x in 0..h / 2 {
                     let distance =
                         (h as f32 / 2. - x as f32 - 0.5).hypot(h as f32 / 2. - y as f32 - 0.5);
                     let coverage = (h as f32 / 2. + 0.5 - distance).clamp(0., 1.);
                     if coverage < 1. {
-                        for col in [x, w - 1 - x] {
+                        let cols = [x, apps - 1 - x, tray + x, w - 1 - x];
+                        for &col in &cols[..if self.expanded { 4 } else { 2 }] {
                             let px = &mut pixels[(y * w + col) as usize];
                             *px = u32::from_le_bytes(
                                 px.to_le_bytes().map(|c| (c as f32 * coverage) as u8),
