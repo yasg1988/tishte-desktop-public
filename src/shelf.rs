@@ -30,6 +30,7 @@ use windows_sys::{
 #[derive(Default, Clone, PartialEq)]
 pub struct Config {
     pub pins: Vec<Entry>,
+    pub language: usize,
     pub workspace: usize,
     pub clear: bool,
     pub theme: usize,
@@ -169,14 +170,8 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
             return;
         }
 
-        let logo = LoadImageW(
-            instance,
-            std::ptr::without_provenance(1),
-            IMAGE_ICON,
-            48,
-            48,
-            LR_SHARED,
-        );
+        let _com = native::Apartment::enter();
+        let logo = items::Art::new(native::logo());
         let mut msg = MSG::default();
         let mut items: Vec<Item> = vec![];
         let mut layout = Layout::default();
@@ -238,17 +233,23 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 {
                     let next = state.config.lock().unwrap();
                     if *next != config {
+                        if next.language != config.language {
+                            peek.hide();
+                        }
                         refresh |= next.pins != config.pins;
                         config = next.clone();
                         dirty = true;
                     }
                 }
                 if refresh {
-                    let old = items.get((hover - 1) as usize).map(|v| v.entry.clone());
+                    let old = items.get((hover - 1) as usize).map(|v| v.key.clone());
                     items::refresh(&mut items, &config.pins);
-                    if old.as_ref() != items.get((hover - 1) as usize).map(|v| &v.entry) {
+                    if old.as_ref() != items.get((hover - 1) as usize).map(|v| &v.key) {
                         peek.hide();
                         hover = -1;
+                    }
+                    if let Some(item) = items.get((peek.index - 1) as usize) {
+                        peek.sync(item);
                     }
                     dirty = true;
                     last = Some(Instant::now());
@@ -301,14 +302,21 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     && hover <= count
                     && since.elapsed() >= Duration::from_millis(275)
                 {
-                    peek.show(layout, hover, &items[(hover - 1) as usize], sw);
+                    peek.show(
+                        layout,
+                        hover,
+                        &items[(hover - 1) as usize],
+                        sw,
+                        config.language,
+                    );
                 }
+                peek.hover(pos);
                 if dirty
                     && !(paint::Face {
                         layout,
                         hover,
                         items: &items[..count as usize],
-                        logo,
+                        logo: &logo,
                         config: &config,
                         expanded,
                     })
@@ -322,14 +330,40 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 if !expanded {
                     continue;
                 }
-                let i = if msg.hwnd == bar {
-                    layout.hit(
-                        layout.x + msg.lParam as i16 as i32,
-                        layout.y + (msg.lParam >> 16) as i16 as i32,
-                    )
-                } else {
-                    peek.index
-                };
+                if msg.hwnd == peek.hwnd {
+                    if let Some(target) = peek.choose(
+                        msg.lParam as i16 as i32,
+                        (msg.lParam >> 16) as i16 as i32,
+                        layout,
+                        GetSystemMetrics(SM_CXSCREEN),
+                    ) {
+                        clicked = Some(peek.index);
+                        peek.hide();
+                        desktop::open(&target);
+                    }
+                    continue;
+                }
+                let i = layout.hit(
+                    layout.x + msg.lParam as i16 as i32,
+                    layout.y + (msg.lParam >> 16) as i16 as i32,
+                );
+                if let Some(item) = items.get((i - 1) as usize)
+                    && item.windows.len() > 1
+                    && i <= layout.width / layout.unit - 4
+                {
+                    hover = i;
+                    clicked = None;
+                    if peek.index != i {
+                        peek.show(
+                            layout,
+                            i,
+                            item,
+                            GetSystemMetrics(SM_CXSCREEN),
+                            config.language,
+                        );
+                    }
+                    continue;
+                }
                 peek.hide();
                 since = Instant::now();
                 clicked = Some(i);
@@ -350,7 +384,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 } else if i == count + 3 {
                     PostMessageW(root, WM_CLOSE, 0, 0);
                 } else if i > 0 && i <= count {
-                    desktop::open(&items[(i - 1) as usize].entry.target);
+                    desktop::open(&items[(i - 1) as usize].targets()[0].target);
                 }
                 continue;
             }

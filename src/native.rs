@@ -39,9 +39,99 @@ pub fn shortcuts() -> Vec<Entry> {
     }
     items
 }
-pub fn shell_icon(path: &Path) -> Option<HICON> {
+// Keep the shell's high resolution pixels until the actual monitor scale is known.
+pub struct Apartment(bool);
+impl Apartment {
+    pub fn enter() -> Self {
+        use windows::Win32::System::Com::*;
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() })
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() }
+        }
+    }
+}
+pub type Raster = image::RgbaImage;
+pub fn logo() -> Raster {
+    let mut im = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .unwrap()
+        .into_rgba8();
+    for p in im.pixels_mut() {
+        let alpha = p[3] as u16;
+        for c in &mut p.0[..3] {
+            *c = ((*c as u16 * alpha + 127) / 255) as u8;
+        }
+    }
+    im
+}
+pub fn scaled(im: &Raster, side: u32) -> Raster {
+    use image::imageops::{FilterType, resize};
+    if im.width() == side {
+        return im.clone();
+    }
+    let mut result = resize(im, side, side, FilterType::Lanczos3);
+    for p in result.pixels_mut() {
+        let a = p[3];
+        for c in &mut p.0[..3] {
+            *c = (*c).min(a);
+        }
+    }
+    result
+}
+// An explorer.exe shortcut to shell:AppsFolder otherwise shows the yellow folder.
+fn packaged_index(path: &[u16]) -> Option<i32> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
+            },
+            UI::Shell::{IShellLinkW, SHParseDisplayName, ShellLink},
+        },
+        core::{Interface, PCWSTR},
+    };
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(PCWSTR(path.as_ptr()), STGM_READ).ok()?;
+        let mut args = [0u16; 512];
+        link.GetArguments(&mut args).ok()?;
+        let text = String::from_utf16_lossy(&args[..args.iter().position(|&c| c == 0)?]);
+        let id = text.strip_prefix(r"shell:AppsFolder\")?;
+        if !id.contains('!')
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".!_-".contains(c))
+        {
+            return None;
+        }
+        let mut pidl = null_mut();
+        SHParseDisplayName(PCWSTR(args.as_ptr()), None, &mut pidl, 0, None).ok()?;
+        let mut info = SHFILEINFOW::default();
+        let ok = SHGetFileInfoW(
+            pidl.cast(),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_PIDL,
+        );
+        CoTaskMemFree(Some(pidl.cast()));
+        (ok != 0).then_some(info.iIcon)
+    }
+}
+
+pub fn shell_icon(path: &Path) -> Option<Raster> {
+    // Both the shelf and menu can be the first consumer of the process-wide image list.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let mut initial = None;
+    FIRST.call_once(|| initial = load_shell_icon(path));
+    initial.or_else(|| load_shell_icon(path))
+}
+fn load_shell_icon(path: &Path) -> Option<Raster> {
+    use windows::{Win32::UI::Controls::IImageList, core::Interface};
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // Shell owns the shortcut resolution. The returned HICON belongs to us.
     unsafe {
         let mut file = SHFILEINFOW::default();
         let list = SHGetFileInfoW(
@@ -49,30 +139,73 @@ pub fn shell_icon(path: &Path) -> Option<HICON> {
             0,
             &mut file,
             size_of::<SHFILEINFOW>() as u32,
-            SHGFI_SYSICONINDEX | SHGFI_LARGEICON,
+            SHGFI_SYSICONINDEX,
         );
         if list == 0 {
             return None;
+        }
+        if path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("lnk"))
+            && let Some(id) = packaged_index(&name)
+        {
+            file.iIcon = id;
+        }
+        for (kind, size) in [(SHIL_JUMBO, 256), (SHIL_EXTRALARGE, 48)] {
+            let mut raw = null_mut();
+            if SHGetImageList(kind as i32, &IImageList::IID as *const _ as _, &mut raw) < 0
+                || raw.is_null()
+            {
+                continue;
+            }
+            let icons = IImageList::from_raw(raw);
+            if let Ok(h) = icons.GetIcon(file.iIcon, 1) {
+                let mut w = 0;
+                let mut height = 0;
+                let _ = icons.GetIconSize(&mut w, &mut height);
+                let side = if w > 0 && w <= 512 { w } else { size };
+                let im = render(h.0, side);
+                DestroyIcon(h.0);
+                if let Some(im) = im {
+                    // Legacy resources can be a tiny icon in a transparent 256px tile.
+                    if kind != SHIL_JUMBO
+                        || im
+                            .enumerate_pixels()
+                            .any(|(x, y, p)| x > im.width() / 2 && y > im.height() / 2 && p[3] > 64)
+                    {
+                        return Some(im);
+                    }
+                }
+            }
         }
         let h = windows_sys::Win32::UI::Controls::ImageList_GetIcon(list as _, file.iIcon, 1);
         if h.is_null() {
             return None;
         }
-        Some(h)
+        let out = render(h, 32);
+        DestroyIcon(h);
+        out
     }
 }
 pub fn icon(path: &Path) -> Option<ColorImage> {
-    let h = shell_icon(path)?;
+    let im = shell_icon(path)?;
+    let im = scaled(&im, im.width().min(96));
+    Some(ColorImage::from_rgba_premultiplied(
+        [im.width() as usize; 2],
+        im.as_raw(),
+    ))
+}
+pub fn render(h: HICON, side: i32) -> Option<Raster> {
+    let len = (side * side * 4) as usize;
     unsafe {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
-            DestroyIcon(h);
             return None;
         }
         let mut info = BITMAPINFO::default();
         info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = 32;
-        info.bmiHeader.biHeight = -32;
+        info.bmiHeader.biWidth = side;
+        info.bmiHeader.biHeight = -side;
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         let mut bits = null_mut();
@@ -80,15 +213,15 @@ pub fn icon(path: &Path) -> Option<ColorImage> {
         let mut result = None;
         if !bmp.is_null() && !bits.is_null() {
             let old = SelectObject(dc, bmp);
-            std::ptr::write_bytes(bits.cast::<u8>(), 0, 4096);
-            if DrawIconEx(dc, 0, 0, h, 32, 32, 0, null_mut(), DI_NORMAL) != 0 {
+            std::ptr::write_bytes(bits.cast::<u8>(), 0, len);
+            if DrawIconEx(dc, 0, 0, h, side, side, 0, null_mut(), DI_NORMAL) != 0 {
                 GdiFlush();
-                let mut rgba = std::slice::from_raw_parts(bits.cast::<u8>(), 4096).to_vec();
+                let mut rgba = std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
                 for p in rgba.chunks_exact_mut(4) {
                     p.swap(0, 2);
                 }
                 if rgba.chunks_exact(4).any(|p| p[3] > 0) {
-                    result = Some(ColorImage::from_rgba_premultiplied([32, 32], &rgba));
+                    result = Raster::from_raw(side as u32, side as u32, rgba);
                 }
             }
             SelectObject(dc, old);
@@ -97,7 +230,7 @@ pub fn icon(path: &Path) -> Option<ColorImage> {
             DeleteObject(bmp);
         }
         DeleteDC(dc);
-        DestroyIcon(h);
+
         result
     }
 }
@@ -161,6 +294,7 @@ impl Drop for Preview {
 mod tests {
     #[test]
     fn extract() {
+        let _apt = super::Apartment::enter();
         if let Some(crate::desktop::Entry {
             target: crate::desktop::Target::Shortcut(p),
             ..
@@ -168,5 +302,72 @@ mod tests {
         {
             assert!(super::icon(p).is_some());
         }
+    }
+}
+#[cfg(test)]
+mod raster_tests {
+    use super::*;
+    #[test]
+    fn explorer_icon_has_detail_and_keeps_alpha() {
+        let _apt = Apartment::enter();
+        let path = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("explorer.exe");
+        let icon = shell_icon(&path).unwrap();
+        println!("Explorer source: {}px", icon.width());
+        assert!(icon.width() >= 48);
+        for side in [32, 42, 51, 64, 84] {
+            let out = scaled(&icon, side);
+            assert_eq!(out.dimensions(), (side, side));
+            assert!(out.pixels().all(|p| p.0[..3].iter().all(|&c| c <= p[3])));
+            assert!(out.pixels().any(|p| p[3] > 192));
+        }
+    }
+    #[test]
+    #[ignore = "Local visual check with Windows Start menu shortcuts"]
+    fn installed_icons() {
+        let _apt = Apartment::enter();
+        let mut sheet = Raster::from_pixel(12 * 78, 156, image::Rgba([233, 224, 216, 255]));
+        let apps = crate::desktop::programs();
+        for (n, name) in [
+            "File Explorer",
+            "Google Chrome",
+            "Telegram",
+            "ChatGPT-Codex",
+            "Word",
+            "Excel",
+            "PowerPoint",
+            "OneNote",
+            "Microsoft Edge",
+            "Git Bash",
+            "Windows PowerShell",
+            "Access",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some(Entry {
+                target: Target::Shortcut(path),
+                ..
+            }) = apps.iter().find(|e| e.title == *name)
+                && let Some(im) = shell_icon(path)
+            {
+                println!("{name}: {}", im.width());
+                for (j, side) in [42, 64].into_iter().enumerate() {
+                    let pad = (78 - side) / 2;
+                    for (x, y, p) in scaled(&im, side).enumerate_pixels() {
+                        let [r, g, b, a] = p.0;
+                        let bg =
+                            |v: u8, t: u32| v.saturating_add(((255 - a as u32) * t / 255) as u8);
+                        sheet.put_pixel(
+                            n as u32 * 78 + x + pad,
+                            j as u32 * 78 + y + pad,
+                            image::Rgba([bg(r, 233), bg(g, 224), bg(b, 216), 255]),
+                        );
+                    }
+                }
+            }
+        }
+        sheet
+            .save(std::env::temp_dir().join("tishte-icon-samples.png"))
+            .unwrap();
     }
 }

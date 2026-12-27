@@ -1,10 +1,71 @@
 use super::*;
+
+#[derive(Default, Clone, Copy)]
+struct Grid {
+    cols: i32,
+    rows: i32,
+    w: i32,
+    h: i32,
+    footer: i32,
+}
+impl Grid {
+    fn new(unit: i32, sw: i32, available: i32, count: usize) -> Self {
+        let cols = (sw / (unit * 4)).clamp(1, 4).min(count as i32);
+        let rows = if count > cols as usize && available >= unit * 5 {
+            2
+        } else {
+            1
+        };
+        let footer = if count > (rows * cols) as usize {
+            unit * 2 / 3
+        } else {
+            0
+        };
+        Self {
+            cols,
+            rows,
+            w: (unit * 5).min(sw / cols),
+            h: (unit * 3 + unit / 3).min((available - footer).max(rows) / rows),
+            footer,
+        }
+    }
+    fn width(self) -> i32 {
+        self.cols * self.w
+    }
+    fn height(self) -> i32 {
+        self.rows * self.h + self.footer
+    }
+    fn capacity(self) -> usize {
+        (self.cols * self.rows) as usize
+    }
+    fn cell(self, n: usize) -> RECT {
+        let left = n as i32 % self.cols * self.w;
+        let top = n as i32 / self.cols * self.h;
+        RECT {
+            left,
+            top,
+            right: left + self.w,
+            bottom: top + self.h,
+        }
+    }
+    fn hit(self, x: i32, y: i32) -> Option<usize> {
+        if x < 0 || y < 0 || x >= self.width() || y >= self.rows * self.h {
+            return None;
+        }
+        Some((x / self.w + y / self.h * self.cols) as usize)
+    }
+}
+
 pub(super) struct Peek {
     pub hwnd: HWND,
     pub index: i32,
     pub rect: RECT,
-    title: String,
-    thumb: Option<native::Preview>,
+    grid: Grid,
+    cards: Vec<Entry>,
+    thumbs: Vec<Option<native::Preview>>,
+    page: usize,
+    active: Option<usize>,
+    language: usize,
 }
 impl Peek {
     pub fn new(hwnd: HWND) -> Self {
@@ -12,8 +73,12 @@ impl Peek {
             hwnd,
             index: -1,
             rect: RECT::default(),
-            title: String::new(),
-            thumb: None,
+            grid: Grid::default(),
+            cards: vec![],
+            thumbs: vec![],
+            page: 0,
+            active: None,
+            language: 0,
         }
     }
     pub fn hide(&mut self) {
@@ -21,31 +86,76 @@ impl Peek {
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
-            self.thumb = None;
+            self.thumbs.clear();
+            self.cards.clear();
             self.index = -1;
+            self.active = None;
         }
     }
-    pub fn show(&mut self, l: Layout, i: i32, e: &Item, sw: i32) {
-        let u = l.unit;
-        let w = (u * 5).min(sw);
-        let x = (l.x + i * u + u / 2 - w / 2).clamp(0, sw - w);
-        let mut h = u * 3 + u / 3;
-        self.title = e.entry.title.clone();
-        self.thumb = e
-            .window()
-            .and_then(|src| native::Preview::register(self.hwnd as isize, src))
-            .filter(|p| {
-                p.show(
-                    eframe::egui::Rect::from_min_max(
-                        eframe::egui::pos2(10., (u * 2 / 3) as f32),
-                        eframe::egui::pos2((w - 10) as f32, (h - 10) as f32),
-                    ),
-                    1.,
-                )
-            });
-        if self.thumb.is_none() {
-            h = u * 2 / 3
+    pub fn sync(&mut self, item: &Item) {
+        if self.index < 0 {
+            return;
         }
+        let latest = item.targets();
+        if self.cards.len() != latest.len()
+            || self
+                .cards
+                .iter()
+                .zip(latest)
+                .any(|(a, b)| a.target != b.target)
+        {
+            self.hide();
+        } else if self.cards != latest {
+            self.cards.clone_from_slice(latest);
+            unsafe {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+            }
+        }
+    }
+    pub fn show(&mut self, l: Layout, i: i32, e: &Item, sw: i32, language: usize) {
+        self.index = i;
+        self.language = language;
+        self.cards = e.targets().to_vec();
+        self.page = 0;
+        self.position(l, sw);
+    }
+    fn position(&mut self, l: Layout, sw: i32) {
+        let u = l.unit;
+        let mut grid = Grid::new(u, sw, l.y - 12, self.cards.len());
+        self.active = None;
+        self.thumbs.clear();
+        let count = grid.capacity();
+        for (n, e) in self
+            .cards
+            .iter()
+            .skip(self.page * count)
+            .take(count)
+            .enumerate()
+        {
+            let cell = grid.cell(n);
+            let thumb = match e.target {
+                Target::Window(src) => {
+                    native::Preview::register(self.hwnd as isize, src).filter(|p| {
+                        let area = eframe::egui::Rect::from_min_max(
+                            eframe::egui::pos2(
+                                (cell.left + 10) as f32,
+                                (cell.top + u * 2 / 3) as f32,
+                            ),
+                            eframe::egui::pos2((cell.right - 10) as f32, (cell.bottom - 10) as f32),
+                        );
+                        area.is_positive() && p.show(area, 1.)
+                    })
+                }
+                _ => None,
+            };
+            self.thumbs.push(thumb);
+        }
+        if self.thumbs.iter().all(Option::is_none) {
+            grid.h = (u * 2 / 3).max(1)
+        }
+        self.grid = grid;
+        let (w, h) = (grid.width(), grid.height());
+        let x = (l.x + self.index * u + u / 2 - w / 2).clamp(0, sw - w);
         let y = l.y - h - 6;
         self.rect = RECT {
             left: x,
@@ -53,13 +163,11 @@ impl Peek {
             right: x + w,
             bottom: y + h,
         };
-        self.index = i;
         unsafe {
-            SetWindowRgn(
-                self.hwnd,
-                CreateRoundRectRgn(0, 0, w + 1, h + 1, u / 2, u / 2),
-                0,
-            );
+            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, u / 2, u / 2);
+            if SetWindowRgn(self.hwnd, region, 0) == 0 {
+                DeleteObject(region);
+            }
             SetWindowPos(
                 self.hwnd,
                 HWND_TOPMOST,
@@ -67,10 +175,40 @@ impl Peek {
                 y,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | if cfg!(test) { 0 } else { SWP_SHOWWINDOW },
             );
             InvalidateRect(self.hwnd, null_mut(), 0);
         }
+    }
+    pub fn hover(&mut self, pos: POINT) {
+        if self.index < 0 {
+            return;
+        }
+        let cell = self.grid.hit(pos.x - self.rect.left, pos.y - self.rect.top);
+        if cell != self.active {
+            self.active = cell;
+            unsafe {
+                InvalidateRect(self.hwnd, null_mut(), 0);
+            }
+        }
+    }
+    pub fn choose(&mut self, x: i32, y: i32, l: Layout, sw: i32) -> Option<Target> {
+        if self.index < 0 {
+            return None;
+        }
+        let grid = self.grid;
+        if let Some(n) = grid.hit(x, y) {
+            return self
+                .cards
+                .get(self.page * grid.capacity() + n)
+                .map(|e| e.target.clone());
+        }
+        if grid.footer > 0 && y >= grid.height() - grid.footer && y < grid.height() {
+            let pages = self.cards.len().div_ceil(grid.capacity());
+            self.page = (self.page + if x < grid.width() / 2 { pages - 1 } else { 1 }) % pages;
+            self.position(l, sw);
+        }
+        None
     }
     pub fn paint(&self, u: i32) {
         unsafe {
@@ -81,11 +219,119 @@ impl Peek {
             let bg = CreateSolidBrush(0x352417);
             FillRect(dc, &rect, bg);
             DeleteObject(bg);
-            rect.left += 12;
-            rect.right -= 12;
-            rect.bottom = u * 2 / 3;
-            paint::label(dc, rect, &self.title, u / 4, 0xffffff);
+            let grid = self.grid;
+            let capacity = grid.capacity();
+            for (n, e) in self
+                .cards
+                .iter()
+                .skip(self.page * capacity)
+                .take(capacity)
+                .enumerate()
+            {
+                let mut cell = grid.cell(n);
+                if self.active == Some(n) {
+                    let highlight = CreateSolidBrush(0x674b34);
+                    FillRect(dc, &cell, highlight);
+                    DeleteObject(highlight);
+                }
+                cell.left += 10;
+                cell.right -= 10;
+                if self.thumbs[n].is_some() {
+                    cell.bottom = cell.top + u * 2 / 3
+                }
+                let title = crate::lang::tooltip(e, self.language);
+                paint::label(dc, cell, &title, u / 4, 0xffffff);
+            }
+            if grid.footer > 0 {
+                rect.top = grid.rows * grid.h;
+                let pages = self.cards.len().div_ceil(capacity);
+                paint::label(
+                    dc,
+                    rect,
+                    &format!("‹       {} / {}       ›", self.page + 1, pages),
+                    u / 4,
+                    0xffffff,
+                );
+            }
             EndPaint(self.hwnd, &ps);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "Requires two Codex windows and Windows DWM"]
+    fn live_group_thumbnails() {
+        let _apt = native::Apartment::enter();
+        let mut items = vec![];
+        items::refresh(&mut items, &[]);
+        let group = items.iter().find(|g| g.key == "chatgpt").unwrap();
+        assert!(group.windows.len() >= 2);
+        let layout = Layout::new(1920, 1080, 96, 9, true);
+        // Off-screen test surface. No input is sent to the source windows.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Tishte preview test"),
+                WS_POPUP,
+                0,
+                0,
+                640,
+                220,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null_mut()),
+                null_mut(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let mut preview = Peek::new(hwnd);
+        preview.show(layout, 1, group, 1920, 0);
+        let live = preview.thumbs.iter().flatten().count();
+        let mut matches = 0;
+        for (n, e) in group
+            .windows
+            .iter()
+            .take(preview.grid.capacity())
+            .enumerate()
+        {
+            let cell = preview.grid.cell(n);
+            let target = preview.choose(
+                (cell.left + cell.right) / 2,
+                (cell.top + cell.bottom) / 2,
+                layout,
+                1920,
+            );
+            if target.as_ref() == Some(&e.target) {
+                matches += 1
+            }
+        }
+        let expected = preview.thumbs.len();
+        preview.hide();
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        println!("Live DWM cards {live}, matching window targets {matches}");
+        assert_eq!(live, expected);
+        assert_eq!(matches, expected);
+    }
+    #[test]
+    fn every_thumbnail_has_a_unique_click_target() {
+        for (sw, height, u) in [(1920, 930, 64), (900, 480, 80), (3840, 1910, 128)] {
+            for count in 1..31 {
+                let grid = Grid::new(u, sw, height, count);
+                assert!(grid.width() <= sw && grid.height() <= height);
+                for n in 0..grid.capacity() {
+                    let cell = grid.cell(n);
+                    assert_eq!(grid.hit(cell.left + 1, cell.top + 1), Some(n));
+                    assert_eq!(grid.hit(cell.right - 1, cell.bottom - 1), Some(n));
+                }
+                assert!(grid.hit(0, grid.rows * grid.h).is_none());
+                assert_eq!(grid.footer > 0, count > grid.capacity());
+            }
         }
     }
 }

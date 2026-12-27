@@ -38,12 +38,31 @@ fn rank(title: &str, raw: &str, simple: &str, other: &str) -> Option<u8> {
     None
 }
 
-pub fn results<'a>(all: impl Iterator<Item = &'a Entry>, q: &str) -> Vec<&'a Entry> {
+pub fn results<'a>(
+    language: usize,
+    all: impl Iterator<Item = &'a Entry>,
+    q: &str,
+) -> Vec<&'a Entry> {
     let raw = q.trim().to_lowercase();
     let simple = fold(&raw);
     let other = fold(&flip(&raw));
     let mut found: Vec<_> = all
-        .filter_map(|e| rank(&e.title, &raw, &simple, &other).map(|n| (n, e)))
+        .filter_map(|e| {
+            let score = |s: &str| rank(s, &raw, &simple, &other);
+            let n = if raw.is_empty() {
+                Some(0)
+            } else {
+                [
+                    &e.title[..],
+                    crate::lang::caption(e, language),
+                    crate::lang::role(e, language),
+                ]
+                .into_iter()
+                .filter_map(score)
+                .min()
+            };
+            n.map(|n| (n, e))
+        })
         .collect();
     found.sort_by_key(|e| e.0);
     found.into_iter().map(|(_, e)| e).collect()
@@ -61,5 +80,29 @@ mod tests {
     fn precedence() {
         assert_eq!(rank("тӹштӹ", "тышты", "тышты", "nsins"), Some(3));
         assert_eq!(rank("Тышты", "тышты", "тышты", "nsins"), Some(0));
+    }
+}
+#[test]
+fn language_changes_do_not_rename_targets() {
+    use crate::{desktop::Target, lang};
+    let e = Entry {
+        title: "File Explorer".into(),
+        target: Target::Shortcut("explorer.lnk".into()),
+    };
+    let w = Entry {
+        title: "Блокнот".into(),
+        target: Target::Window(42),
+    };
+    for (l, name) in ["Проводник", "Файл-влак", "Файлвлӓ", "Файллар"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(lang::caption(&e, l), *name);
+        assert_eq!(lang::caption(&w, l), "Блокнот");
+        for q in [*name, "Explorer"] {
+            let hit = results(l, std::iter::once(&e), q);
+            assert_eq!(hit.len(), 1);
+            assert!(hit[0].target == e.target);
+        }
     }
 }

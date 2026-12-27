@@ -10,10 +10,58 @@ impl Drop for Icon {
         }
     }
 }
+pub(super) struct Art {
+    original: native::Raster,
+    sizes: std::cell::RefCell<Vec<native::Raster>>,
+}
+impl Art {
+    pub fn new(original: native::Raster) -> Self {
+        let original = if original.width() > 128 {
+            native::scaled(&original, 128)
+        } else {
+            original
+        };
+        Self {
+            original,
+            sizes: Default::default(),
+        }
+    }
+    pub fn draw(&self, pixels: &mut [u32], width: i32, x: i32, y: i32, side: i32) {
+        if side <= 0
+            || x < 0
+            || y < 0
+            || x + side > width
+            || (y + side) * width > pixels.len() as i32
+        {
+            return;
+        }
+        let mut cache = self.sizes.borrow_mut();
+        if !cache.iter().any(|i| i.width() == side as u32) {
+            if cache.len() >= 2 {
+                cache.remove(0);
+            }
+            cache.push(native::scaled(&self.original, side as u32));
+        }
+        let im = cache.iter().find(|i| i.width() == side as u32).unwrap();
+        for (dx, dy, p) in im.enumerate_pixels() {
+            let [r, g, b, a] = p.0;
+            if a == 0 {
+                continue;
+            }
+            let dst = &mut pixels[((y + dy as i32) * width + x + dx as i32) as usize];
+            let mut bytes = dst.to_le_bytes();
+            for (out, src) in bytes.iter_mut().zip([b, g, r, a]) {
+                *out = src.saturating_add(((*out as u16 * (255 - a as u16) + 127) / 255) as u8);
+            }
+            *dst = u32::from_le_bytes(bytes);
+        }
+    }
+}
 pub(super) struct Item {
     pub entry: Entry,
-    pub icon: Option<Icon>,
+    pub icon: Option<Art>,
     pub key: String,
+    pub windows: Vec<Entry>,
 }
 fn executable(h: HWND) -> Option<PathBuf> {
     unsafe {
@@ -64,73 +112,125 @@ fn window_icon(h: HWND) -> Option<Icon> {
     }
 }
 fn alias(title: &str) -> String {
-    match title.to_ascii_lowercase().as_str() {
-        "file explorer" | "Проводник" => "explorer",
+    match title.to_lowercase().as_str() {
+        "file explorer" | "проводник" => "explorer",
         "google chrome" => "chrome",
         "microsoft edge" => "msedge",
         "word" => "winword",
         "powerpoint" => "powerpnt",
         "windows powershell" => "powershell",
-        "chatgpt-codex" => "chatgpt",
+        "chatgpt-codex" | "codex" => "chatgpt",
         "access" => "msaccess",
         other => other,
     }
     .to_owned()
 }
 impl Item {
-    fn new(entry: Entry) -> Self {
-        let (icon, key) = match &entry.target {
-            Target::Shortcut(p) => (native::shell_icon(p).map(Icon), alias(&entry.title)),
+    fn new(entry: Entry, key: String) -> Self {
+        let icon = match &entry.target {
+            Target::Shortcut(p) => native::shell_icon(p),
             Target::Window(id) => {
                 let h = *id as HWND;
-                let path = executable(h);
-                let key = path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let icon = window_icon(h).or_else(|| native::shell_icon(path.as_ref()?).map(Icon));
-                (icon, key)
+                executable(h)
+                    .and_then(|p| native::shell_icon(&p))
+                    .or_else(|| native::render(window_icon(h)?.0, 32))
             }
-        };
-        Self { entry, icon, key }
+        }
+        .map(Art::new);
+        Self {
+            entry,
+            key,
+            icon,
+            windows: Vec::new(),
+        }
     }
-    pub fn window(&self) -> Option<isize> {
-        if let Target::Window(h) = self.entry.target {
-            Some(h)
+    pub fn targets(&self) -> &[Entry] {
+        if self.windows.is_empty() {
+            std::slice::from_ref(&self.entry)
         } else {
-            None
+            &self.windows
         }
     }
 }
-// Preserve positions across foreground changes. A second window gets its own slot.
-pub(super) fn refresh(items: &mut Vec<Item>, pins: &[Entry]) {
-    let mut windows = desktop::windows();
-    let mut old = std::mem::take(items);
-    windows.sort_by_key(|e| {
-        old.iter()
-            .position(|o| o.entry.target == e.target)
-            .unwrap_or(usize::MAX)
-    });
-    let mut take = |e: Entry| {
-        if let Some(i) = old.iter().position(|o| o.entry.target == e.target) {
-            let mut item = old.swap_remove(i);
-            item.entry = e;
-            item
-        } else {
-            Item::new(e)
-        }
+
+fn window_key(entry: &Entry) -> String {
+    let Target::Window(id) = entry.target else {
+        unreachable!()
     };
-    let mut running: Vec<_> = windows.into_iter().map(&mut take).collect();
-    for pin in pins {
-        let key = alias(&pin.title);
-        if let Some(i) = running.iter().position(|o| !key.is_empty() && o.key == key) {
-            items.push(running.remove(i));
-        } else {
-            items.push(take(pin.clone()));
-        }
+    let path = executable(id as HWND);
+    let key = path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|n| alias(&n.to_string_lossy()))
+        .unwrap_or_default();
+    // Shared hosts and inaccessible processes do not identify an application.
+    if matches!(
+        key.as_str(),
+        "" | "applicationframehost" | "rundll32" | "dllhost" | "javaw" | "mmc"
+    ) {
+        format!("#hwnd:{id}")
+    } else {
+        key
     }
-    items.extend(running);
+}
+
+pub(super) fn refresh(items: &mut Vec<Item>, pins: &[Entry]) {
+    let windows = desktop::windows()
+        .into_iter()
+        .map(|e| (window_key(&e), e))
+        .collect();
+    regroup(items, pins, windows, Item::new);
+}
+
+fn regroup(
+    items: &mut Vec<Item>,
+    pins: &[Entry],
+    mut windows: Vec<(String, Entry)>,
+    new: impl Fn(Entry, String) -> Item,
+) {
+    let mut old = std::mem::take(items);
+    // Preserve the order of both apps and cards when Windows changes Z order.
+    windows.sort_by_key(|(key, e)| {
+        let group = old.iter().position(|g| g.key == *key).unwrap_or(usize::MAX);
+        let pos = old
+            .get(group)
+            .and_then(|g| g.windows.iter().position(|w| w.target == e.target))
+            .unwrap_or(usize::MAX);
+        (group, pos)
+    });
+    let mut add = |key: String, entry: &Entry, is_pin: bool| {
+        if let Some(item) = items.iter_mut().find(|it| it.key == key) {
+            if !is_pin {
+                item.windows.push(entry.clone())
+            }
+            return;
+        }
+        let mut item = if let Some(pos) = old.iter().position(|it| {
+            it.key == key
+                && (it.entry.target == entry.target
+                    || matches!(
+                        (&it.entry.target, &entry.target),
+                        (Target::Window(_), Target::Window(_))
+                    ))
+        }) {
+            let mut it = old.swap_remove(pos);
+            it.windows.clear();
+            it.entry = entry.clone();
+            it
+        } else {
+            new(entry.clone(), key)
+        };
+        if !is_pin {
+            item.windows.push(entry.clone())
+        }
+        items.push(item)
+    };
+    for pin in pins {
+        add(alias(&pin.title), pin, true)
+    }
+    for (key, e) in windows {
+        add(key, &e, false)
+    }
 }
 
 #[cfg(test)]
@@ -141,5 +241,71 @@ mod tests {
         assert_eq!(alias("ChatGPT-Codex"), "chatgpt");
         assert_eq!(alias("Word"), "winword");
         assert_eq!(alias("Telegram"), "telegram");
+    }
+}
+#[cfg(test)]
+mod grouping {
+    use super::*;
+    fn window(id: isize) -> Entry {
+        Entry {
+            title: format!("document {id}"),
+            target: Target::Window(id),
+        }
+    }
+    fn fake(entry: Entry, key: String) -> Item {
+        Item {
+            entry,
+            key,
+            icon: None,
+            windows: vec![],
+        }
+    }
+    #[test]
+    fn pinned_and_running_windows_keep_one_slot() {
+        let pins = [Entry {
+            title: "ChatGPT-Codex".into(),
+            target: Target::Shortcut("chat.lnk".into()),
+        }];
+        let mut items = vec![];
+        let group = |id| (alias("ChatGPT"), window(id));
+        regroup(
+            &mut items,
+            &pins,
+            vec![group(1), group(2), ("word".into(), window(3))],
+            fake,
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].targets().len(), 2);
+        regroup(&mut items, &pins, vec![group(2), group(1)], fake);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].targets()[0].target == Target::Window(1));
+        regroup(&mut items, &pins, vec![group(2)], fake);
+        assert!(items[0].targets()[0].target == Target::Window(2));
+        regroup(&mut items, &pins, vec![], fake);
+        assert!(items[0].targets() == pins);
+        regroup(&mut items, &[], vec![group(1), group(2)], fake);
+        assert_eq!(items.len(), 1);
+    }
+    #[test]
+    #[ignore = "Checks the local desktop without recording window titles"]
+    fn live_group_count() {
+        let _apt = native::Apartment::enter();
+        let mut items = Vec::new();
+        let pins = desktop::programs()
+            .into_iter()
+            .filter(|e| alias(&e.title) == "chatgpt")
+            .collect::<Vec<_>>();
+        refresh(&mut items, &pins);
+        let groups = items
+            .iter()
+            .filter(|g| g.key == "chatgpt")
+            .collect::<Vec<_>>();
+        println!(
+            "Codex groups {}, windows {}",
+            groups.len(),
+            groups.iter().map(|g| g.windows.len()).sum::<usize>()
+        );
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].windows.len() >= 2);
     }
 }

@@ -134,3 +134,122 @@ mod tests {
         assert_eq!(fold("Тәрәзә"), "тараза");
     }
 }
+
+use crate::desktop::{Entry, Target};
+
+pub fn weekday(day: u16, lang: usize) -> &'static str {
+    [
+        "Воскресенье Понедельник Вторник Среда Четверг Пятница Суббота",
+        "Рушарня Шочмо Кушкыжмо Вӱргече Изарня Кугарня Шуматкече",
+        "Рушӓрня Шачмы Кышкыжмы Вӹргечӹ Изӓрня Когарня Кукшыгечӹ",
+        "Якшәмбе Дүшәмбе Сишәмбе Чәршәмбе Пәнҗешәмбе Җомга Шимбә",
+    ][lang]
+        .split_whitespace()
+        .nth(day as usize)
+        .unwrap_or("")
+}
+
+// Only translate recognised shortcut captions. Never rewrite a user's document or window title.
+pub fn caption(e: &Entry, l: usize) -> &str {
+    if matches!(e.target, Target::Window(_)) {
+        return &e.title;
+    }
+    match e.title.as_str() {
+        "Проводник" | "File Explorer" | "Windows Explorer" => {
+            ["Проводник", "Файл-влак", "Файлвлӓ", "Файллар"][l]
+        }
+        "Notepad" | "Блокнот" => ["Блокнот", "Возымаш", "Сирӹмӓш", "Язмалар"][l],
+        "Калькулятор" | "Calculator" => {
+            ["Калькулятор", "Шотлымаш", "Шотлымаш", "Исәпләгеч"][l]
+        }
+        "Параметры" | "Settings" => {
+            ["Параметры", "Келыштарымаш", "Келӹштӓрӹмӓш", "Көйләүләр"][l]
+        }
+        "Task Manager" | "Диспетчер задач" => {
+            ["Диспетчер задач", "Паша-влак", "Пашавлӓ", "Биремнәр"][l]
+        }
+        "Command Prompt" | "Командная строка" => [
+            "Командная строка",
+            "Команде корно",
+            "Команды корны",
+            "Команда юлы",
+        ][l],
+        "Ножницы" | "Snipping Tool" => {
+            ["Ножницы", "Экран сурет", "Экран сӱрет", "Экран рәсеме"][l]
+        }
+        "Календарь" | "Calendar" => LANGS[l].calendar,
+        "Фотографии" | "Photos" => {
+            ["Фотографии", "Сурет-влак", "Сӱретвлӓ", "Рәсемнәр"][l]
+        }
+        "Деинсталлировать Telegram" | "Uninstall Telegram" => [
+            "Удалить Telegram",
+            "Telegram кораҥдаш",
+            "Telegram караҥдаш",
+            "Telegram бетерү",
+        ][l],
+        "Skype для бизнеса" | "Skype for Business" => [
+            "Skype для бизнеса",
+            "Паша верч Skype",
+            "Паша верц Skype",
+            "Эш өчен Skype",
+        ][l],
+        "Диспетчер записи Skype для бизнеса" => [
+            "Записи Skype",
+            "Skype возымаш-влак",
+            "Skype сирӹмӓшвлӓ",
+            "Skype язмалары",
+        ][l],
+        "Журнал телеметрии Office" => [
+            "Журнал телеметрии Office",
+            "Office телеметрий журнал",
+            "Office телеметри журнал",
+            "Office телеметрия журналы",
+        ][l],
+        "Языковые параметры Office" => [
+            "Языки Office",
+            "Office йылме",
+            "Office йӹлмӹ",
+            "Office теле",
+        ][l],
+        "Microsoft Edge" => "Edge",
+        "Google Chrome" => "Chrome",
+        "Windows PowerShell" => "PowerShell",
+        "ChatGPT-Codex" => "Codex",
+        s => s,
+    }
+}
+pub fn role(e: &Entry, l: usize) -> &'static str {
+    if matches!(e.target, Target::Window(_)) {
+        return "";
+    }
+    match e.title.as_str() {
+        "Microsoft Edge" | "Google Chrome" | "Mozilla Firefox" => "Браузер",
+        "Telegram" | "WhatsApp" => ["Сообщения", "Каласымаш", "Увервлӓ", "Хәбәрләр"][l],
+        "Word" | "Microsoft Word" => {
+            ["Документы", "Документ-влак", "Документвлӓ", "Документлар"][l]
+        }
+        "Excel" | "Microsoft Excel" => ["Таблицы", "Таблице-влак", "Таблицывлӓ", "Җәдвәлләр"][l],
+        "PowerPoint" => [
+            "Презентации",
+            "Презентаций-влак",
+            "Презентацивлӓ",
+            "Презентацияләр",
+        ][l],
+        "OneNote" => ["Заметки", "Возымаш-влак", "Сирӹмӓшвлӓ", "Язмалар"][l],
+        "Outlook" | "Outlook (classic)" => ["Почта", "Почто", "Почта", "Почта"][l],
+        "ChatGPT-Codex" => ["Помощник", "Полышчо", "Палшыжы", "Ярдәмче"][l],
+        "Git Bash" | "Windows PowerShell" => "Терминал",
+        "Git GUI" => "Git",
+        "Access" => ["Базы данных", "Данный база", "Данны база", "Мәгълүматлар"][l],
+        _ => "",
+    }
+}
+pub fn tooltip(e: &Entry, l: usize) -> String {
+    let name = caption(e, l);
+    let detail = role(e, l);
+    if detail.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} · {detail}")
+    }
+}

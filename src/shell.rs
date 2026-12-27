@@ -137,6 +137,21 @@ fn text(p: &Painter, pt: Pos2, s: &str, sz: f32, col: Color32) {
     );
     p.text(pt, Align2::CENTER_CENTER, s, font, col);
 }
+fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
+    let mut job = eframe::egui::text::LayoutJob::simple_singleline(
+        s.to_owned(),
+        FontId::proportional(size),
+        Color32::WHITE,
+    );
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = p.layout_job(job);
+    if !galley.elided {
+        return s.to_owned();
+    }
+    galley.rows.first().map(|r| r.text()).unwrap_or_default()
+}
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.))
 }
@@ -301,7 +316,19 @@ impl Shell {
                 native::icon(path).map(|im| p.ctx().load_texture("app", im, TextureOptions::LINEAR))
             })
         {
-            p.image(tex.id(), r, uv(), Color32::WHITE);
+            let scale = p.ctx().pixels_per_point();
+            let snap = |pt: Pos2| {
+                pos2(
+                    (pt.x * scale).round() / scale,
+                    (pt.y * scale).round() / scale,
+                )
+            };
+            p.image(
+                tex.id(),
+                Rect::from_min_max(snap(r.min), snap(r.max)),
+                uv(),
+                Color32::WHITE,
+            );
             return;
         }
         p.rect_filled(r, 10, Color32::from_rgb(55, 115, 194));
@@ -429,7 +456,7 @@ impl Shell {
         let mid = w / 2.;
         let p = ui.painter().clone();
         let now = calendar::today();
-        let l = LANGS[app.language];
+        let mut l = LANGS[app.language];
         if self.gallery.is_none() {
             self.thumbs.clear();
         }
@@ -592,7 +619,7 @@ impl Shell {
             for i in 0..self.desk.len().min(((h - 190.) / 94.).max(0.) as usize) {
                 let e = self.desk[i].clone();
                 let r = box_at(6., 98. + i as f32 * 94., 106., 86.);
-                let b = hit(ui, r, ("desk", i));
+                let b = hit(ui, r, ("desk", i)).on_hover_text(lang::tooltip(&e, app.language));
                 if b.hovered() {
                     p.rect_filled(r, 13, Color32::from_white_alpha(60));
                 }
@@ -601,15 +628,27 @@ impl Shell {
                     &e,
                     Rect::from_center_size(r.center() - vec2(0., 12.), vec2(42., 42.)),
                 );
-                let cap = box_at(r.left(), r.bottom() - 26., r.width(), 23.);
+                let role = lang::role(&e, app.language);
+                let cap_height = if role.is_empty() { 23. } else { 32. };
+                let cap = box_at(r.left(), r.bottom() - cap_height, r.width(), cap_height);
+                let offset = if role.is_empty() { 0. } else { 7. };
                 p.rect_filled(cap, 10, Color32::from_black_alpha(120));
                 text(
                     &p,
-                    cap.center(),
-                    &short_title(&e.title, 14),
+                    cap.center() - vec2(0., offset),
+                    &fitted(&p, lang::caption(&e, app.language), 12., cap.width() - 6.),
                     12.,
                     Color32::WHITE,
                 );
+                if !role.is_empty() {
+                    text(
+                        &p.with_clip_rect(cap),
+                        cap.center() + vec2(0., 7.),
+                        &fitted(&p, role, 11., cap.width() - 6.),
+                        11.,
+                        Color32::WHITE,
+                    );
+                }
                 if b.double_clicked() {
                     open = Some(e.target)
                 }
@@ -618,8 +657,21 @@ impl Shell {
             self.glass(&p, a, tray, 25);
             let lang = box_at(tray.left() + 4., 23., 120., 48.);
             text(&p, lang.center(), l.name, 15., ink);
-            if hit(ui, lang, "language").clicked() {
-                app.language = (app.language + 1) % 4;
+            if hit(ui, lang, "language")
+                .on_hover_text(
+                    [
+                        "Язык интерфейса Тиште",
+                        "Тиште йылме",
+                        "Тиште йӹлмӹ",
+                        "Тиште интерфейсы теле",
+                    ][app.language],
+                )
+                .clicked()
+            {
+                app.language = (app.language + 1) % LANGS.len();
+                l = LANGS[app.language];
+                self.page = 0;
+                ctx.request_repaint();
                 if !app.demo && !self.tour {
                     pref("language.txt", LANGS[app.language].code)
                 }
@@ -633,7 +685,12 @@ impl Shell {
                     response.on_hover_text(format!(
                         "{} · Windows\nCtrl + Shift + F12 · {}",
                         l.close,
-                        ["Отключить автозапуск", "Windows", "Windows", "Windows"][app.language]
+                        [
+                            "Отключить автозапуск",
+                            "Автозапускым чарнаш",
+                            "Автозапускым чарнаш",
+                            "Автоэшләтүне сүндерү"
+                        ][app.language]
                     ))
                 } else {
                     response
@@ -709,7 +766,13 @@ impl Shell {
                 }
                 let date = box_at(w - 263., 249., 239., 106.);
                 self.glass(&p, a, date, 26);
-                text(&p, date.center_top() + vec2(0., 30.), l.calendar, 16., ink);
+                text(
+                    &p,
+                    date.center_top() + vec2(0., 30.),
+                    lang::weekday(now.wDayOfWeek, app.language),
+                    16.,
+                    ink,
+                );
                 text(
                     &p,
                     date.center() + vec2(0., 17.),
@@ -788,6 +851,7 @@ impl Shell {
             let change_workspace = if let Some(bar) = &app.session.shelf {
                 bar.update(crate::shelf::Config {
                     pins: base[..count].to_vec(),
+                    language: app.language,
                     theme: k,
                     clear: self.clear,
                     hide: self.autohide,
@@ -824,7 +888,7 @@ impl Shell {
                     };
                     let ir = r.shrink(9. - amt * 7.).translate(vec2(0., -amt * 10.));
                     self.icon(&p, e, ir);
-                    if b.on_hover_text(&e.title).clicked() {
+                    if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
                         open = Some(e.target.clone())
                     }
                 }
@@ -944,11 +1008,16 @@ impl Shell {
                     self.page = 0
                 }
                 let mut items = if self.win {
-                    search::results(app.windows.iter(), &app.query)
+                    search::results(app.language, app.windows.iter(), &app.query)
                 } else if self.only_pins {
-                    search::results(app.apps.iter().filter(|e| is_pin(e)), &app.query)
+                    search::results(
+                        app.language,
+                        app.apps.iter().filter(|e| is_pin(e)),
+                        &app.query,
+                    )
                 } else {
                     search::results(
+                        app.language,
                         base.iter().chain(
                             app.apps
                                 .iter()
@@ -1007,20 +1076,21 @@ impl Shell {
                             Rect::from_center_size(r.center() - vec2(0., 14.), vec2(44., 44.)),
                         );
                     }
-                    let title = match e.title.as_str() {
-                        "File Explorer" => {
-                            ["Проводник", "Файл-влак", "Файлвлӓ", "Файллар"][app.language]
-                        }
-                        "Microsoft Edge" => "Edge",
-                        "Google Chrome" => "Chrome",
-                        "Windows PowerShell" => "PowerShell",
-                        "ChatGPT-Codex" => "Codex",
-                        s => s,
-                    };
+                    let title = lang::caption(e, app.language);
+                    let role = lang::role(e, app.language);
+                    if !role.is_empty() {
+                        text(
+                            &p.with_clip_rect(r),
+                            r.center() + vec2(0., 35.),
+                            &fitted(&p, role, 11., r.width() - 6.),
+                            11.,
+                            ink,
+                        );
+                    }
                     text(
                         &p.with_clip_rect(r),
-                        r.center() + vec2(0., 27.),
-                        &short_title(title, 12),
+                        r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
+                        &fitted(&p, title, 13., r.width() - 6.),
                         13.,
                         ink,
                     );
@@ -1032,7 +1102,7 @@ impl Shell {
                     {
                         pin = Some(path.clone());
                     }
-                    if b.on_hover_text(&e.title).clicked() {
+                    if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
                         open = Some(e.target.clone())
                     }
                 }
@@ -1087,6 +1157,7 @@ impl Shell {
                 if ctx.input(|i| i.pointer.primary_clicked())
                     && !panel.contains(pointer)
                     && !button.contains(pointer)
+                    && !lang.contains(pointer)
                 {
                     self.menu = false;
                 }
@@ -1118,9 +1189,16 @@ impl Shell {
                         let width = ((w - 110.) / 5.).clamp(76., 195.);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Марий Эл   /   50")
-                                    .family(FontFamily::Name("serif".into()))
-                                    .size(24.),
+                                RichText::new(
+                                    [
+                                        "Фоны Марий Эл",
+                                        "Марий Эл фон-влак",
+                                        "Марий Эл фонвлӓ",
+                                        "Мари Эл фоннары",
+                                    ][app.language],
+                                )
+                                .family(FontFamily::Name("serif".into()))
+                                .size(24.),
                             );
                             ui.add_space(20.);
                             if ui.button(RichText::new("‹").size(21.)).clicked() {
@@ -1133,11 +1211,8 @@ impl Shell {
                             if ui
                                 .selectable_label(
                                     self.choice == AUTO,
-                                    if app.language == 0 {
-                                        "◷  Авто"
-                                    } else {
-                                        "◷  AUTO"
-                                    },
+                                    ["◷  Авто", "◷  Автоматла", "◷  Автоматла", "◷  Автоматик"]
+                                        [app.language],
                                 )
                                 .clicked()
                             {
@@ -1231,6 +1306,64 @@ pub fn glass_tint(theme: usize) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn language_button_updates_open_menu_in_place() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        app.language = 0;
+        let mut shell = app.shell.take().unwrap();
+        shell.start_menu();
+        let pos = pos2(1048., 47.);
+        let render = |app: &mut Panel, shell: &mut Shell, events: Vec<Event>| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ctx, |ui| shell.draw(app, ui));
+                },
+            )
+        };
+        render(&mut app, &mut shell, vec![]);
+        for next in [1, 2, 3, 0] {
+            for pressed in [true, false] {
+                render(
+                    &mut app,
+                    &mut shell,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.language, next);
+            assert!(shell.menu);
+            let frame = render(&mut app, &mut shell, vec![]);
+            for expected in [
+                LANGS[next].apps,
+                LANGS[next].windows,
+                LANGS[next].name,
+                lang::caption(&app.apps[2], next),
+            ] {
+                assert!(
+                    frame.shapes.iter().any(
+                        |shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text()==expected)
+                    ),
+                    "missing {expected}"
+                );
+            }
+        }
+    }
     #[test]
     fn seasons() {
         for month in 1..=12 {

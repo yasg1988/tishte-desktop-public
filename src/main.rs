@@ -161,7 +161,7 @@ impl Panel {
         cc.egui_ctx.set_fonts(fonts);
         cc.egui_ctx.set_visuals(Visuals::dark());
         let arg = std::env::args().find_map(|s| s.strip_prefix("--lang=").map(str::to_owned));
-        let demo = std::env::args().any(|s| s == "--demo");
+        let demo = cfg!(test) || std::env::args().any(|s| s == "--demo");
         let language = lang::index(
             &arg.or_else(|| preference().and_then(|p| fs::read_to_string(p).ok()))
                 .unwrap_or_default(),
@@ -432,7 +432,11 @@ impl Panel {
             }
         }
         let hits: Vec<_> = if !self.query.trim().is_empty() {
-            search::results(self.windows.iter().chain(self.apps.iter()), &self.query)
+            search::results(
+                self.language,
+                self.windows.iter().chain(self.apps.iter()),
+                &self.query,
+            )
         } else {
             match self.tab{
             0=>self.windows.iter().collect(),1=>self.apps.iter().collect(),
@@ -532,7 +536,7 @@ impl Panel {
                                     ),
                                     r.left_center() + vec2(43., 0.),
                                     Align2::LEFT_CENTER,
-                                    &entry.title,
+                                    lang::caption(entry, self.language),
                                     15.,
                                     INK,
                                 );
@@ -565,7 +569,10 @@ impl Panel {
                                         self.error = !self.extra.toggle_pin(path, self.demo);
                                     }
                                 }
-                                if res.on_hover_text(&entry.title).clicked() {
+                                if res
+                                    .on_hover_text(lang::tooltip(entry, self.language))
+                                    .clicked()
+                                {
                                     activate = Some(entry.target.clone());
                                 }
                             }
@@ -639,6 +646,7 @@ impl Panel {
     }
 }
 fn main() -> eframe::Result {
+    let _com = native::Apartment::enter();
     if taskbar::run_watchdog() {
         return Ok(());
     }

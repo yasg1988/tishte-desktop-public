@@ -36,7 +36,7 @@ pub(super) struct Face<'a> {
     pub layout: Layout,
     pub hover: i32,
     pub items: &'a [Item],
-    pub logo: HICON,
+    pub logo: &'a items::Art,
     pub config: &'a Config,
     pub expanded: bool,
 }
@@ -136,18 +136,22 @@ impl Face<'_> {
                     right: x + u,
                     bottom: h,
                 };
-                let mut icon = null_mut();
+                let mut icon = None;
                 let mut text = String::new();
                 if i == 0 {
-                    icon = self.logo;
+                    icon = Some(self.logo);
                     text.push('✦')
                 } else if let Some(item) = self.items.get((i - 1) as usize) {
                     if let Some(ic) = &item.icon {
-                        icon = ic.0
+                        icon = Some(ic)
                     }
                     text.push(item.entry.title.chars().next().unwrap_or('•'));
-                    if let Some(id) = item.window() {
-                        let half = if id == fg { u / 6 } else { u / 22 };
+                    if !item.windows.is_empty() {
+                        let half = if item.windows.iter().any(|e| e.target == Target::Window(fg)) {
+                            u / 6
+                        } else {
+                            u / 22
+                        };
                         let center = x + u / 2;
                         let mark = RECT {
                             left: center - half,
@@ -169,25 +173,52 @@ impl Face<'_> {
                 } else {
                     u * 2 / 3
                 };
-                if icon.is_null()
-                    || DrawIconEx(
-                        dc,
+                if let Some(art) = icon {
+                    GdiFlush();
+                    art.draw(
+                        pixels,
+                        w,
                         x + (u - side) / 2,
                         (h - side) / 2 - if self.hover == i { u / 16 } else { 0 },
-                        icon,
                         side,
-                        side,
-                        0,
-                        null_mut(),
-                        DI_NORMAL,
-                    ) == 0
-                {
+                    );
+                } else {
                     label(
                         dc,
                         cell,
                         &text,
                         if i == count + 1 { u / 3 } else { u * 2 / 5 },
                         ink,
+                    );
+                }
+                if let Some(item) = self.items.get((i - 1) as usize)
+                    && item.windows.len() > 1
+                {
+                    let d = (u / 3).max(14);
+                    let rect = RECT {
+                        left: x + u - d - 2,
+                        top: 3,
+                        right: x + u - 2,
+                        bottom: 3 + d,
+                    };
+                    let region = CreateRoundRectRgn(
+                        rect.left,
+                        rect.top,
+                        rect.right + 1,
+                        rect.bottom + 1,
+                        d,
+                        d,
+                    );
+                    let bg = CreateSolidBrush(0x83492a);
+                    FillRgn(dc, region, bg);
+                    DeleteObject(bg);
+                    DeleteObject(region);
+                    label(
+                        dc,
+                        rect,
+                        &item.windows.len().to_string(),
+                        (d * 2 / 3).max(10),
+                        0xffffff,
                     );
                 }
             }

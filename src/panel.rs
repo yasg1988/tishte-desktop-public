@@ -24,7 +24,7 @@ fn pins_path() -> Option<PathBuf> {
 }
 impl Extra {
     pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
-        let hwnd = system::handle(cc);
+        let hwnd = if cfg!(test) { 0 } else { system::handle(cc) };
         let (tx, rx) = mpsc::channel();
         let mut stats = Stats::default();
         stats.refresh();
@@ -200,7 +200,7 @@ impl Panel {
                 .to_uppercase()
                 .to_string();
             if tile(ui, pos(x, 40.), ("pinned", i), &symbol, false)
-                .on_hover_text(&e.title)
+                .on_hover_text(lang::tooltip(e, self.language))
                 .clicked()
                 && !self.demo
             {
