@@ -85,10 +85,8 @@ pub fn scaled(im: &Raster, side: u32) -> Raster {
 fn packaged_index(path: &[u16]) -> Option<i32> {
     use windows::{
         Win32::{
-            System::Com::{
-                CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
-            },
-            UI::Shell::{IShellLinkW, SHParseDisplayName, ShellLink},
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
+            UI::Shell::{IShellLinkW, ShellLink},
         },
         core::{Interface, PCWSTR},
     };
@@ -99,6 +97,19 @@ fn packaged_index(path: &[u16]) -> Option<i32> {
         let mut args = [0u16; 512];
         link.GetArguments(&mut args).ok()?;
         let text = String::from_utf16_lossy(&args[..args.iter().position(|&c| c == 0)?]);
+        app_index(&text)
+    }
+}
+pub fn app_index(text: &str) -> Option<i32> {
+    app_icon_info(text).map(|(_, i)| i)
+}
+fn app_icon_info(text: &str) -> Option<(usize, i32)> {
+    use windows::{
+        Win32::{System::Com::CoTaskMemFree, UI::Shell::SHParseDisplayName},
+        core::PCWSTR,
+    };
+    let args: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
         let id = text.strip_prefix(r"shell:AppsFolder\")?;
         if !id.contains('!')
             || !id
@@ -118,7 +129,7 @@ fn packaged_index(path: &[u16]) -> Option<i32> {
             SHGFI_SYSICONINDEX | SHGFI_PIDL,
         );
         CoTaskMemFree(Some(pidl.cast()));
-        (ok != 0).then_some(info.iIcon)
+        (ok != 0).then_some((ok, info.iIcon))
     }
 }
 
@@ -134,22 +145,27 @@ fn load_shell_icon(path: &Path) -> Option<Raster> {
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         let mut file = SHFILEINFOW::default();
-        let list = SHGetFileInfoW(
-            name.as_ptr(),
-            0,
-            &mut file,
-            size_of::<SHFILEINFOW>() as u32,
-            SHGFI_SYSICONINDEX,
-        );
-        if list == 0 {
-            return None;
-        }
-        if path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("lnk"))
-            && let Some(id) = packaged_index(&name)
-        {
-            file.iIcon = id;
+        let list;
+        if let Some(text) = path.to_str().filter(|s| s.starts_with("shell:AppsFolder")) {
+            (list, file.iIcon) = app_icon_info(text)?;
+        } else {
+            list = SHGetFileInfoW(
+                name.as_ptr(),
+                0,
+                &mut file,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX,
+            );
+            if list == 0 {
+                return None;
+            }
+            if path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("lnk"))
+                && let Some(id) = packaged_index(&name)
+            {
+                file.iIcon = id;
+            }
         }
         for (kind, size) in [(SHIL_JUMBO, 256), (SHIL_EXTRALARGE, 48)] {
             let mut raw = null_mut();

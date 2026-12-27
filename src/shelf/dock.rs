@@ -45,6 +45,7 @@ impl Density {
 pub(super) struct Dock {
     order: Vec<String>,
     hidden: Vec<String>,
+    system_hidden: Vec<String>,
     pins: Vec<Entry>,
 }
 fn settings() -> Option<PathBuf> {
@@ -77,6 +78,7 @@ impl Dock {
         Self {
             order: list("order"),
             hidden: list("hidden"),
+            system_hidden: list("system_hidden"),
             pins,
         }
     }
@@ -89,12 +91,35 @@ impl Dock {
                 .iter()
                 .filter(|k| !k.starts_with("#hwnd:"))
                 .collect();
-            let data = serde_json::json!({"order":order,"hidden":self.hidden,"pins":keys});
+            let data = serde_json::json!({"order":order,"hidden":self.hidden,"system_hidden":self.system_hidden,"pins":keys});
             let tmp = path.with_extension("json.new");
             let _ = fs::create_dir_all(path.parent().unwrap())
                 .and_then(|_| fs::write(&tmp, data.to_string()))
                 .and_then(|_| fs::rename(tmp, path));
         }
+    }
+    pub fn merged(&self, system: &[Entry], selected: &[Entry]) -> Vec<Entry> {
+        let mut seen = std::collections::HashSet::new();
+        system
+            .iter()
+            .cloned()
+            .chain(self.pins(selected))
+            .filter(|e| {
+                let key = items::alias(&e.title);
+                !(self.system_hidden.contains(&key)
+                    && system.iter().any(|p| items::alias(&p.title) == key))
+                    && seen.insert(key)
+            })
+            .collect()
+    }
+    pub fn toggle_system(&mut self, key: &str) {
+        if self.system_hidden.iter().any(|k| k == key) {
+            self.system_hidden.retain(|k| k != key);
+        } else {
+            self.system_hidden.push(key.into());
+        }
+        #[cfg(not(test))]
+        self.save();
     }
     pub fn pins(&self, selected: &[Entry]) -> Vec<Entry> {
         // pins.txt is shared with Start. Older versions also kept explicit taskbar pins.
@@ -211,6 +236,27 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_order_merges_local_aliases() {
+        let e = |name: &str| Entry {
+            title: name.into(),
+            target: Target::Shortcut(name.into()),
+        };
+        let mut dock = Dock::default();
+        let win = [e("Google Chrome"), e("Codex")];
+        let local = [e("ChatGPT-Codex"), e("Word")];
+        let names = |d: &Dock| {
+            d.merged(&win, &local)
+                .into_iter()
+                .map(|e| e.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&dock), ["Google Chrome", "Codex", "Word"]);
+        dock.toggle_system("chatgpt");
+        assert_eq!(names(&dock), ["Google Chrome", "Word"]);
+        dock.toggle_system("chatgpt");
+        assert_eq!(names(&dock).len(), 3);
+    }
     #[test]
     fn order_preserves_closed_apps() {
         let mut dock = Dock {

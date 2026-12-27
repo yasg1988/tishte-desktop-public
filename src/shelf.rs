@@ -5,6 +5,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture
 mod items;
 mod paint;
 mod peek;
+mod system_pins;
 use crate::{
     desktop::{self, Entry, Target},
     native,
@@ -248,6 +249,9 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let _com = native::Apartment::enter();
         let logo = items::Art::new(native::logo());
         let mut dock = Dock::load();
+        let mut system_version = system_pins::fingerprint();
+        let mut system = system_pins::load();
+        let mut system_check = Instant::now();
         let mut dock_version = Dock::version();
         let mut density = Density::read();
         let mut screen = Screen::at(POINT::default());
@@ -360,6 +364,14 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 }
                 if refresh && down.is_none() {
                     density = Density::read();
+                    if system_check.elapsed() >= Duration::from_secs(3) {
+                        let fingerprint = system_pins::fingerprint();
+                        if fingerprint != system_version {
+                            system = system_pins::load();
+                            system_version = fingerprint;
+                        }
+                        system_check = Instant::now();
+                    }
                     let loaded = Dock::version();
                     if loaded != dock_version {
                         dock = Dock::load();
@@ -370,7 +382,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                         .item(hover)
                         .and_then(|idx| items.get(idx))
                         .map(|v| v.key.clone());
-                    items::refresh(&mut items, &dock.pins(&config.pins));
+                    items::refresh(&mut items, &dock.merged(&system, &config.pins));
                     dock.arrange(&mut items);
                     if old.as_ref()
                         != page
@@ -506,7 +518,9 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                         SetCapture(bar);
                         down = Some((i, it.key.clone()));
                     } else {
-                        if let Some(path) = dock.toggle(it, &config.pins) {
+                        if system.iter().any(|e| items::alias(&e.title) == it.key) {
+                            dock.toggle_system(&it.key);
+                        } else if let Some(path) = dock.toggle(it, &config.pins) {
                             state.pin_requests.lock().unwrap().push(path);
                             ctx.request_repaint();
                         }
