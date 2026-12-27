@@ -26,6 +26,7 @@ pub fn handle(cc: &eframe::CreationContext<'_>) -> isize {
 }
 pub struct Hotkey {
     thread_id: u32,
+    pub alt: bool,
     signal: Arc<AtomicBool>,
 }
 impl Hotkey {
@@ -36,16 +37,20 @@ impl Hotkey {
         thread::spawn(move || unsafe {
             let mut msg = MSG::default();
             PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-            if RegisterHotKey(
+            let regular = RegisterHotKey(
                 null_mut(),
                 1,
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                 VK_SPACE as u32,
-            ) == 0
-            {
+            ) != 0;
+            let alt = crate::preference()
+                .and_then(|p| std::fs::read_to_string(p.with_file_name("alt.txt")).ok())
+                .is_some_and(|s| s == "1")
+                && RegisterHotKey(null_mut(), 2, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) != 0;
+            if !regular && !alt {
                 return;
             }
-            if tx.send(GetCurrentThreadId()).is_err() {
+            if tx.send((GetCurrentThreadId(), alt)).is_err() {
                 return;
             }
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -58,10 +63,17 @@ impl Hotkey {
                     ctx.request_repaint();
                 }
             }
-            UnregisterHotKey(null_mut(), 1);
+            if regular {
+                UnregisterHotKey(null_mut(), 1);
+            }
+            if alt {
+                UnregisterHotKey(null_mut(), 2);
+            }
         });
+        let (thread_id, alt) = rx.recv_timeout(Duration::from_secs(1)).ok()?;
         Some(Self {
-            thread_id: rx.recv_timeout(Duration::from_secs(1)).ok()?,
+            thread_id,
+            alt,
             signal,
         })
     }

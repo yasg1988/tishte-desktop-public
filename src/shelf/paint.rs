@@ -32,10 +32,43 @@ pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
         DeleteObject(font);
     }
 }
+// Some applications expose progress and unread counts directly in their
+// window titles. Never infer transfers from an arbitrary percentage in a page.
+fn progress(title: &str) -> Option<i32> {
+    let (prefix, tail) = title.trim().split_once('%')?;
+    let s = tail.trim_start().to_lowercase();
+    if ![
+        "download",
+        "complete",
+        "загруж",
+        "скачан",
+        "выполн",
+        "заверш",
+        "копиров",
+    ]
+    .iter()
+    .any(|word| s.starts_with(word))
+    {
+        return None;
+    }
+    let n = prefix.trim().parse::<i32>().ok()?;
+    (0..=100).contains(&n).then_some(n)
+}
+fn unread(key: &str, title: &str) -> Option<u32> {
+    if !matches!(
+        key,
+        "telegram" | "discord" | "whatsapp" | "slack" | "teams" | "ms-teams"
+    ) {
+        return None;
+    }
+    let (count, _) = title.strip_prefix('(')?.split_once(')')?;
+    count.parse().ok().filter(|n: &u32| *n > 0)
+}
 pub(super) struct Face<'a> {
     pub layout: Layout,
     pub hover: i32,
     pub more: bool,
+    pub phase: i32,
     pub items: &'a [Item],
     pub logo: &'a items::Art,
     pub config: &'a Config,
@@ -147,6 +180,12 @@ impl Face<'_> {
                         icon = Some(ic)
                     }
                     text.push(item.entry.title.chars().next().unwrap_or('•'));
+                    if self.hover == i && matches!(item.entry.target, Target::Shortcut(_)) {
+                        let mut pin = cell;
+                        pin.right = x + u / 3;
+                        pin.bottom = u / 3;
+                        label(dc, pin, "★", (u / 4).max(10), accent);
+                    }
                     if !item.windows.is_empty() {
                         let half = if item.windows.iter().any(|e| e.target == Target::Window(fg)) {
                             u / 6
@@ -161,6 +200,14 @@ impl Face<'_> {
                             bottom: h - u / 8 + (u / 16).max(2),
                         };
                         FillRect(dc, &mark, dot);
+                        if let Some(n) = item.windows.iter().find_map(|e| progress(&e.title)) {
+                            let mut track = mark;
+                            track.left = x + u / 8;
+                            track.right = track.left + (u * 3 / 4) * n / 100;
+                            let fill = CreateSolidBrush(0x68bc32);
+                            FillRect(dc, &track, fill);
+                            DeleteObject(fill);
+                        }
                     }
                 } else if self.more && i == count {
                     text.push('…')
@@ -173,18 +220,15 @@ impl Face<'_> {
                 } else {
                     text.push('×')
                 }
-                let side = if self.hover == i {
-                    u * 4 / 5
-                } else {
-                    u * 2 / 3
-                };
+                let progress = if self.hover == i { self.phase } else { 0 };
+                let side = u * (30 + progress * 2) / 45;
                 if let Some(art) = icon {
                     GdiFlush();
                     art.draw(
                         pixels,
                         w,
                         x + (u - side) / 2,
-                        (h - side) / 2 - if self.hover == i { u / 16 } else { 0 },
+                        (h - side) / 2 - progress * u / 48,
                         side,
                     );
                 } else {
@@ -196,12 +240,29 @@ impl Face<'_> {
                         ink,
                     );
                 }
-                if let Some(item) = self.items.get((i - 1) as usize)
-                    && item.windows.len() > 1
-                {
+                if let Some(item) = self.items.get((i - 1) as usize) {
+                    let unread = item
+                        .windows
+                        .iter()
+                        .filter_map(|w| unread(&item.key, &w.title))
+                        .max();
+                    if item.windows.len() <= 1 && unread.is_none() {
+                        continue;
+                    }
+                    let badge = match unread {
+                        Some(n) if n > 99 => "99+".to_owned(),
+                        Some(n) => n.to_string(),
+                        None => item.windows.len().to_string(),
+                    };
                     let d = (u / 3).max(14);
                     let rect = RECT {
-                        left: x + u - d - 2,
+                        left: x + u
+                            - if badge.len() > 2 {
+                                (d * 3 / 2).min(u - 4)
+                            } else {
+                                d
+                            }
+                            - 2,
                         top: 3,
                         right: x + u - 2,
                         bottom: 3 + d,
@@ -214,17 +275,11 @@ impl Face<'_> {
                         d,
                         d,
                     );
-                    let bg = CreateSolidBrush(0x83492a);
+                    let bg = CreateSolidBrush(if unread.is_some() { 0x3724ce } else { 0x83492a });
                     FillRgn(dc, region, bg);
                     DeleteObject(bg);
                     DeleteObject(region);
-                    label(
-                        dc,
-                        rect,
-                        &item.windows.len().to_string(),
-                        (d * 2 / 3).max(10),
-                        0xffffff,
-                    );
+                    label(dc, rect, &badge, (d * 2 / 3).max(10), 0xffffff);
                 }
             }
             DeleteObject(dot);
@@ -276,5 +331,20 @@ impl Face<'_> {
             DeleteDC(dc);
             ok
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn title_signals_are_conservative() {
+        assert_eq!(progress("45% complete"), Some(45));
+        assert_eq!(progress("57% выполнено"), Some(57));
+        assert_eq!(progress("101% complete"), None);
+        assert_eq!(progress("100% скидка"), None);
+        assert_eq!(unread("chrome", "(10) test"), None);
+        assert_eq!(unread("telegram", "(10) Telegram"), Some(10));
+        assert_eq!(unread("telegram", "(0) Telegram"), None);
     }
 }

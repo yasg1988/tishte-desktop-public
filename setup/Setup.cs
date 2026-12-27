@@ -53,7 +53,7 @@ class Setup:Glass {
         using(var shade=new System.Drawing.Drawing2D.LinearGradientBrush(ClientRectangle,Color.FromArgb(30,14,15,38),Color.FromArgb(158,8,14,30),90f))g.FillRectangle(shade,ClientRectangle);
         g.DrawImage(mark,44,42,53,53);
         LabelAt(g,"Тиште",109,43,38,White,true);
-        LabelAt(g,"5 0   Ф О Н О В     /     0.6",50,362,14,Mint);
+        LabelAt(g,"5 0   Ф О Н О В     /     0.7 Preview",50,362,14,Mint);
         LabelAt(g,"Марий Эл",46,391,52,White,true);
         LabelAt(g,"на вашем столе",46,446,49,White,true);
         PanelGlass(g,new Rectangle(498,36,408,488),32,ClientRectangle);

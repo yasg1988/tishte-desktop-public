@@ -144,7 +144,7 @@ impl Panel {
         let mut fonts = FontDefinitions::default();
         let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
             .join("Fonts");
-        for file in ["segoeui.ttf", "arial.ttf", "seguisym.ttf"] {
+        for file in ["segoeui.ttf", "seguisym.ttf"] {
             if let Ok(bytes) = fs::read(dir.join(file)) {
                 fonts
                     .font_data
@@ -159,6 +159,7 @@ impl Panel {
         }
         shell::fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
+        cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(Visuals::dark());
         let arg = std::env::args().find_map(|s| s.strip_prefix("--lang=").map(str::to_owned));
         let demo = cfg!(test) || std::env::args().any(|s| s == "--demo");

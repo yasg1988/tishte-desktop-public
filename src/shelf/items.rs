@@ -37,7 +37,7 @@ impl Art {
         }
         let mut cache = self.sizes.borrow_mut();
         if !cache.iter().any(|i| i.width() == side as u32) {
-            if cache.len() >= 2 {
+            if cache.len() >= 4 {
                 cache.remove(0);
             }
             cache.push(native::scaled(&self.original, side as u32));
@@ -111,7 +111,7 @@ fn window_icon(h: HWND) -> Option<Icon> {
         None
     }
 }
-fn alias(title: &str) -> String {
+pub(super) fn alias(title: &str) -> String {
     match title.to_lowercase().as_str() {
         "file explorer" | "проводник" => "explorer",
         "google chrome" => "chrome",
@@ -174,6 +174,25 @@ fn window_key(entry: &Entry) -> String {
     }
 }
 
+// Track paint inputs without storing window titles in settings.
+pub(super) fn signature(items: &[Item]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for i in items {
+        i.key.hash(&mut h);
+        match &i.entry.target {
+            Target::Shortcut(p) => p.hash(&mut h),
+            Target::Window(id) => id.hash(&mut h),
+        }
+        for w in &i.windows {
+            if let Target::Window(id) = w.target {
+                id.hash(&mut h);
+            }
+            w.title.hash(&mut h);
+        }
+    }
+    h.finish()
+}
 pub(super) fn refresh(items: &mut Vec<Item>, pins: &[Entry]) {
     let windows = desktop::windows()
         .into_iter()

@@ -66,6 +66,7 @@ pub(super) struct Peek {
     page: usize,
     active: Option<usize>,
     language: usize,
+    pressed: Option<(usize, isize, u32)>,
 }
 impl Peek {
     pub fn new(hwnd: HWND) -> Self {
@@ -79,6 +80,7 @@ impl Peek {
             page: 0,
             active: None,
             language: 0,
+            pressed: None,
         }
     }
     pub fn hide(&mut self) {
@@ -90,6 +92,7 @@ impl Peek {
             self.cards.clear();
             self.index = -1;
             self.active = None;
+            self.pressed = None;
         }
     }
     pub fn sync(&mut self, item: &Item) {
@@ -120,8 +123,8 @@ impl Peek {
         self.position(l, sw);
     }
     fn position(&mut self, l: Layout, sw: i32) {
-        let u = l.unit;
-        let mut grid = Grid::new(u, sw, l.y - 12, self.cards.len());
+        let u = l.unit.max(48);
+        let mut grid = Grid::new(u, sw, l.y - l.screen.top - 12, self.cards.len());
         self.active = None;
         self.thumbs.clear();
         let count = grid.capacity();
@@ -155,7 +158,8 @@ impl Peek {
         }
         self.grid = grid;
         let (w, h) = (grid.width(), grid.height());
-        let x = (l.x + self.index * u + u / 2 - w / 2).clamp(0, sw - w);
+        let x = (l.x + self.index * l.unit + l.unit / 2 - w / 2)
+            .clamp(l.screen.left, l.screen.left + sw - w);
         let y = l.y - h - 6;
         self.rect = RECT {
             left: x,
@@ -192,6 +196,48 @@ impl Peek {
             }
         }
     }
+    fn close_button(&self, n: usize) -> RECT {
+        let mut cell = self.grid.cell(n);
+        let side = (self.grid.w * 2 / 15).clamp(23, self.grid.h.max(23));
+        cell.left = cell.right - side;
+        cell.bottom = cell.top + side;
+        cell
+    }
+    fn close_target(&self, x: i32, y: i32) -> Option<(usize, isize, u32)> {
+        if self.index < 0 {
+            return None;
+        }
+        let n = self.grid.hit(x, y)?;
+        let r = self.close_button(n);
+        if x < r.left || y >= r.bottom {
+            return None;
+        }
+        let index = self.page * self.grid.capacity() + n;
+        let Target::Window(id) = self.cards.get(index)?.target else {
+            return None;
+        };
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(id as HWND, &mut pid);
+        }
+        (pid != 0 && pid != std::process::id()).then_some((index, id, pid))
+    }
+    pub fn press(&mut self, x: i32, y: i32) {
+        self.pressed = self.close_target(x, y);
+    }
+    pub fn release_close(&mut self, x: i32, y: i32) -> bool {
+        let pressed = self.pressed.take();
+        let hit = self.close_target(x, y);
+        if let Some((_, id, _)) = hit
+            && hit == pressed
+        {
+            // Normal OS close: the application can ask to save or veto.
+            unsafe {
+                PostMessageW(id as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+        pressed.is_some() || hit.is_some()
+    }
     pub fn choose(&mut self, x: i32, y: i32, l: Layout, sw: i32) -> Option<Target> {
         if self.index < 0 {
             return None;
@@ -211,6 +257,7 @@ impl Peek {
         None
     }
     pub fn paint(&self, u: i32) {
+        let u = u.max(48);
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut ps);
@@ -235,6 +282,16 @@ impl Peek {
                     DeleteObject(highlight);
                 }
                 cell.left += 10;
+                if matches!(e.target, Target::Window(_)) {
+                    let close = self.close_button(n);
+                    if self.active == Some(n) {
+                        let red = CreateSolidBrush(0x4938b3);
+                        FillRect(dc, &close, red);
+                        DeleteObject(red);
+                    }
+                    paint::label(dc, close, "×", u / 3, 0xffffff);
+                    cell.right = close.left;
+                }
                 cell.right -= 10;
                 if self.thumbs[n].is_some() {
                     cell.bottom = cell.top + u * 2 / 3
@@ -317,6 +374,23 @@ mod tests {
         println!("Live DWM cards {live}, matching window targets {matches}");
         assert_eq!(live, expected);
         assert_eq!(matches, expected);
+    }
+    #[test]
+    fn close_areas_stay_inside_each_card() {
+        let mut peek = Peek::new(null_mut());
+        for u in [48, 64, 76, 128] {
+            peek.grid = Grid::new(u, 1280, 710, 9);
+            for n in 0..peek.grid.capacity() {
+                let btn = peek.close_button(n);
+                let card = peek.grid.cell(n);
+                assert_eq!(peek.grid.hit(btn.left, btn.top), Some(n));
+                assert_eq!(peek.grid.hit(btn.right - 1, btn.bottom - 1), Some(n));
+                assert!(
+                    btn.left > (card.left + card.right) / 2
+                        && btn.bottom <= (card.top + card.bottom) / 2
+                );
+            }
+        }
     }
     #[test]
     fn every_thumbnail_has_a_unique_click_target() {

@@ -1,4 +1,7 @@
 //! One non-activating dock for the desktop and foreground applications.
+mod dock;
+use dock::{Density, Dock, Screen};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 mod items;
 mod paint;
 mod peek;
@@ -95,6 +98,7 @@ impl Drop for Shelf {
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Layout {
+    screen: Screen,
     x: i32,
     y: i32,
     width: i32,
@@ -109,8 +113,12 @@ struct Page {
     slots: i32,
 }
 impl Page {
+    #[cfg(test)]
     fn new(sw: i32, dpi: i32, len: usize, index: usize) -> Self {
-        let capacity = ((sw - 24) / (dpi.max(96) * 3 / 8) - 4).max(2) as usize;
+        Self::for_density(sw, dpi, len, index, Density::Standard)
+    }
+    fn for_density(sw: i32, dpi: i32, len: usize, index: usize, density: Density) -> Self {
+        let capacity = ((sw - 24) / density.min(dpi) - 4).max(2) as usize;
         let more = len > capacity;
         let size = capacity - usize::from(more);
         let start = (index % len.div_ceil(size).max(1)) * size;
@@ -126,17 +134,34 @@ impl Page {
     }
 }
 impl Layout {
+    #[cfg(test)]
     fn new(sw: i32, sh: i32, dpi: i32, count: i32, expanded: bool) -> Self {
+        Self::for_density(sw, sh, dpi, count, expanded, Density::Standard)
+    }
+    fn for_density(
+        sw: i32,
+        sh: i32,
+        dpi: i32,
+        count: i32,
+        expanded: bool,
+        density: Density,
+    ) -> Self {
         let scale = dpi.max(96).min((sw / 13).max(48));
         let available = sw - 24;
-        let unit = (scale * 2 / 3).min(available / (count + 4)).max(1);
-        let height = unit * 5 / 4;
+        let unit = density.unit(scale).min(available / (count + 4)).max(1);
+        // Never let the minimized handle bleed into a monitor below.
+        let height = if expanded { unit * 5 / 4 } else { 10 };
         let width = if expanded {
             (count + 4) * unit
         } else {
             unit * 3
         };
         Self {
+            screen: Screen {
+                width: sw,
+                height: sh,
+                ..Default::default()
+            },
             x: (sw - width) / 2,
             y: if expanded {
                 sh - height - unit / 3
@@ -200,6 +225,12 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
 
         let _com = native::Apartment::enter();
         let logo = items::Art::new(native::logo());
+        let mut dock = Dock::load();
+        let mut dock_version = Dock::version();
+        let mut density = Density::read();
+        let mut screen = Screen::at(POINT::default());
+        let mut down: Option<(i32, String)> = None;
+        let mut phase = 0;
         let mut msg = MSG::default();
         let mut items: Vec<Item> = vec![];
         let mut layout = Layout::default();
@@ -222,19 +253,37 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 }
                 let fg = GetForegroundWindow();
                 let desktop = fg == root;
-                let sw = GetSystemMetrics(SM_CXSCREEN);
-                let sh = GetSystemMetrics(SM_CYSCREEN);
                 let mut pos = POINT::default();
                 GetCursorPos(&mut pos);
+                if down.is_some() && GetCapture() != bar {
+                    down = None;
+                }
+                let under = Screen::at(pos);
+                let reveal = under.trigger(pos);
+                let next_screen = if reveal && down.is_none() {
+                    under
+                } else {
+                    Screen::at(POINT {
+                        x: screen.left + screen.width / 2,
+                        y: screen.top + screen.height / 2,
+                    })
+                };
+                if next_screen != screen {
+                    screen = next_screen;
+                    peek.hide();
+                    hover = -1;
+                    page_no = 0;
+                }
+                let sw = screen.width;
+                let sh = screen.height;
                 let mut rect = RECT::default();
                 GetWindowRect(fg, &mut rect);
                 let full = !desktop
-                    && rect.left <= 0
-                    && rect.top <= 0
-                    && rect.right >= sw
-                    && rect.bottom >= sh
+                    && rect.left <= screen.left
+                    && rect.top <= screen.top
+                    && rect.right >= screen.left + sw
+                    && rect.bottom >= screen.top + sh
                     && IsZoomed(fg) == 0;
-                let reveal = pos.y >= sh - 8 && pos.y < sh && (pos.x - sw / 2).abs() < 300;
                 let on_card = peek.index >= 0
                     && pos.x >= peek.rect.left
                     && pos.x < peek.rect.right
@@ -244,7 +293,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     && pos.x >= layout.x
                     && pos.x < layout.x + layout.width
                     && pos.y >= layout.y
-                    && pos.y < sh;
+                    && pos.y < screen.top + sh;
                 if fg.is_null()
                     || (desktop && state.zen.load(Ordering::Acquire))
                     || (full && !reveal && !over && !on_card)
@@ -256,7 +305,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     }
                     continue;
                 }
-                let mut dirty = foreground != fg;
+                let mut dirty = foreground != fg || last.is_none();
                 foreground = fg;
                 let mut refresh =
                     last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(800));
@@ -271,12 +320,20 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                         dirty = true;
                     }
                 }
-                if refresh {
+                if refresh && down.is_none() {
+                    density = Density::read();
+                    let loaded = Dock::version();
+                    if loaded != dock_version {
+                        dock = Dock::load();
+                        dock_version = loaded;
+                    }
+                    let old_signature = items::signature(&items);
                     let old = page
                         .item(hover)
                         .and_then(|idx| items.get(idx))
                         .map(|v| v.key.clone());
-                    items::refresh(&mut items, &config.pins);
+                    items::refresh(&mut items, &dock.pins(&config.pins));
+                    dock.arrange(&mut items);
                     if old.as_ref()
                         != page
                             .item(hover)
@@ -289,12 +346,16 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     if let Some(item) = page.item(peek.index).and_then(|idx| items.get(idx)) {
                         peek.sync(item);
                     }
-                    dirty = true;
+                    dirty |= old_signature != items::signature(&items);
                     last = Some(Instant::now());
                 }
-                expanded = (desktop && (!config.hide || config.menu)) || over || reveal || on_card;
-                let dpi = GetDpiForWindow(root) as i32;
-                let current = Page::new(sw, dpi, items.len(), page_no);
+                expanded = (desktop && (!config.hide || config.menu))
+                    || over
+                    || reveal
+                    || on_card
+                    || down.is_some();
+                let dpi = GetDpiForWindow(bar) as i32;
+                let current = Page::for_density(sw, dpi, items.len(), page_no, density);
                 if current != page {
                     page = current;
                     if page.start == 0 {
@@ -307,8 +368,10 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 }
                 let count = (page.end - page.start) as i32;
                 let slots = page.slots;
-                let next = Layout::new(sw, sh, dpi, slots, expanded);
-                let wide = Layout::new(sw, sh, dpi, slots, true).x < 220 * dpi / 96;
+                let next = screen.place(Layout::for_density(sw, sh, dpi, slots, expanded, density));
+                let wide = screen.left == 0
+                    && screen.top == 0
+                    && Layout::for_density(sw, sh, dpi, slots, true, density).x < 220 * dpi / 96;
                 if state.wide.swap(wide, Ordering::AcqRel) != wide {
                     ctx.request_repaint();
                 }
@@ -348,7 +411,15 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     since = Instant::now();
                     dirty = true;
                 }
+                let next_phase = if hover >= 0 {
+                    (since.elapsed().as_millis() / 40).min(3) as i32
+                } else {
+                    0
+                };
+                dirty |= phase != next_phase;
+                phase = next_phase;
                 if expanded
+                    && down.is_none()
                     && clicked != Some(hover)
                     && peek.index < 0
                     && hover > 0
@@ -370,6 +441,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                         hover,
                         items: &items[page.start..page.end],
                         more: page.more,
+                        phase,
                         logo: &logo,
                         config: &config,
                         expanded,
@@ -380,16 +452,45 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 }
                 continue;
             }
+            let x = msg.lParam as i16 as i32;
+            let y = (msg.lParam >> 16) as i16 as i32;
+            if msg.hwnd == peek.hwnd && msg.message == WM_LBUTTONDOWN {
+                peek.press(x, y);
+                continue;
+            }
+            if expanded && msg.hwnd == bar && matches!(msg.message, WM_LBUTTONDOWN | WM_RBUTTONUP) {
+                let i = layout.hit(layout.x + x, layout.y + y);
+                if let Some(it) = page.item(i).and_then(|index| items.get(index)) {
+                    peek.hide();
+                    since = Instant::now();
+                    if msg.message == WM_LBUTTONDOWN {
+                        SetCapture(bar);
+                        down = Some((i, it.key.clone()));
+                    } else {
+                        dock.toggle(it);
+                        dock_version = Dock::version();
+                        last = None;
+                        hover = -1;
+                    }
+                }
+                continue;
+            }
             if msg.message == WM_LBUTTONUP && (msg.hwnd == bar || msg.hwnd == peek.hwnd) {
                 if !expanded {
                     continue;
                 }
                 if msg.hwnd == peek.hwnd {
+                    if peek.release_close(x, y) {
+                        clicked = Some(peek.index);
+                        peek.hide();
+                        last = None;
+                        continue;
+                    }
                     if let Some(target) = peek.choose(
                         msg.lParam as i16 as i32,
                         (msg.lParam >> 16) as i16 as i32,
                         layout,
-                        GetSystemMetrics(SM_CXSCREEN),
+                        screen.width,
                     ) {
                         clicked = Some(peek.index);
                         peek.hide();
@@ -401,6 +502,24 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     layout.x + msg.lParam as i16 as i32,
                     layout.y + (msg.lParam >> 16) as i16 as i32,
                 );
+                if let Some((source, key)) = down.take() {
+                    if GetCapture() == bar {
+                        ReleaseCapture();
+                    }
+                    if source != i {
+                        if let Some(idx) = page.item(i) {
+                            dock.reorder(&mut items, &key, idx);
+                            dock_version = Dock::version();
+                        }
+                        peek.hide();
+                        last = None;
+                        hover = -1;
+                        continue;
+                    }
+                    if page.item(i).is_none_or(|idx| items[idx].key != key) {
+                        continue;
+                    }
+                }
                 if page.more && i == page.slots {
                     page_no = if page.end == items.len() {
                         0
@@ -419,13 +538,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     hover = i;
                     clicked = None;
                     if peek.index != i {
-                        peek.show(
-                            layout,
-                            i,
-                            item,
-                            GetSystemMetrics(SM_CXSCREEN),
-                            config.language,
-                        );
+                        peek.show(layout, i, item, screen.width, config.language);
                     }
                     continue;
                 }
@@ -515,6 +628,7 @@ mod tests {
     fn minimized_handle() {
         let l = Layout::new(1920, 1080, 96, 14, false);
         assert_eq!(l.width, 192);
+        assert_eq!(l.y + l.height, 1080);
         assert_eq!(l.hit(960, 1069), -1);
         assert!(l.hit(960, 1079) >= 0);
     }

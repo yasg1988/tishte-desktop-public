@@ -1,5 +1,81 @@
 use super::*;
 use serde_json::{Value, json};
+const OFTEN: usize = usize::MAX;
+const RECENT: usize = usize::MAX - 1;
+fn smart(id: usize) -> bool {
+    id == OFTEN || id == RECENT
+}
+fn auxiliary(name: &str) -> bool {
+    [
+        "деинсталл",
+        "удалить ",
+        "uninstall",
+        "диспетчер записи",
+        "журнал телеметрии",
+        "языковые параметры",
+    ]
+    .iter()
+    .any(|s| name.starts_with(s))
+}
+pub(super) fn unique(entries: &mut Vec<&Entry>) {
+    let mut names = std::collections::HashSet::new();
+    entries.retain(|e| {
+        let n = lang::caption(e, 0).trim().to_lowercase();
+        names.insert(match n.as_str() {
+            "telegram desktop" => "telegram".into(),
+            "microsoft word" => "word".into(),
+            "microsoft excel" => "excel".into(),
+            "microsoft powerpoint" => "powerpoint".into(),
+            _ => n,
+        })
+    });
+}
+impl Folders {
+    pub fn record(&mut self, t: &Target, apps: &[Entry]) {
+        if let Target::Shortcut(path) = t
+            && apps.iter().any(|e| e.target == *t)
+        {
+            let k = path.to_string_lossy();
+            let n = self.data["uses"][k.as_ref()].as_u64().unwrap_or(0);
+            self.data["uses"][k.as_ref()] = json!(n.saturating_add(1));
+            self.save(false);
+        }
+    }
+    fn uses(&self, e: &Entry) -> u64 {
+        self.data["uses"][key(e)].as_u64().unwrap_or(0)
+    }
+    pub fn recent(&mut self, apps: &[Entry]) {
+        if self.count == apps.len() {
+            return;
+        }
+        self.count = apps.len();
+        self.created.clear();
+        for e in apps {
+            if let Target::Shortcut(p) = &e.target
+                && let Ok(time) = p.metadata().and_then(|m| m.created())
+                && time.elapsed().is_ok_and(|d| d.as_secs() < 30 * 86400)
+            {
+                self.created.insert(key(e), time);
+            }
+        }
+    }
+    pub fn select(&self, items: &mut Vec<&Entry>, id: usize) {
+        match id {
+            OFTEN => {
+                items.retain(|e| self.uses(e) > 0);
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.uses(e)));
+                items.truncate(12);
+            }
+            RECENT => {
+                items.retain(|e| self.created.contains_key(&key(e)));
+                items.sort_by_cached_key(|e| std::cmp::Reverse(self.created[&key(e)]));
+                items.truncate(12);
+            }
+            _ => items.retain(|e| self.id(e) == id),
+        }
+    }
+}
+
 const NAMES: [[&str; 4]; 11] = [
     ["Офис", "Офис", "Офис", "Офис"],
     ["Браузеры", "Браузер-влак", "Браузервлӓ", "Браузерлар"],
@@ -31,6 +107,9 @@ const RULES: [&str; 9] = [
 ];
 fn category(name: &str) -> usize {
     let n = name.to_lowercase();
+    if auxiliary(&n) {
+        return 9;
+    }
     RULES
         .iter()
         .position(|s| s.split('|').any(|t| n.contains(t)))
@@ -47,6 +126,9 @@ pub(super) struct Folders {
     pub view: usize,
     data: Value,
     pub parent: usize,
+    pub files: search::Files,
+    created: std::collections::HashMap<String, std::time::SystemTime>,
+    count: usize,
 }
 #[derive(Clone)]
 pub(super) enum Drag {
@@ -69,6 +151,9 @@ impl Folders {
             view,
             data,
             parent: 0,
+            files: Default::default(),
+            created: Default::default(),
+            count: 0,
         }
     }
     pub fn save(&mut self, demo: bool) {
@@ -88,9 +173,24 @@ impl Folders {
             .as_str()
             .filter(|v| !v.trim().is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| NAMES[id.min(10)][lang].to_string())
+            .unwrap_or_else(|| {
+                match id {
+                    OFTEN => ["Частые", "Чӱчкыдын", "Чӹчкӹдӹ", "Еш кулланыла"][lang],
+                    RECENT => ["Недавно добавлены", "У-влак", "Увлӓ", "Яңалар"][lang],
+                    _ => NAMES[id.min(10)][lang],
+                }
+                .to_string()
+            })
     }
     pub fn move_to(&mut self, drag: &Drag, id: usize) {
+        if smart(id) {
+            return;
+        }
+        if let Drag::Folder(old) = drag
+            && smart(*old)
+        {
+            return;
+        }
         match drag {
             Drag::App(k) => self.data["apps"][k] = json!(id),
             Drag::Folder(old) => {
@@ -125,6 +225,13 @@ impl Folders {
         }
         let mut out: Vec<_> = out.into_iter().collect();
         out.sort_by_key(|(id, _)| self.rank(*id));
+        for id in [OFTEN, RECENT] {
+            let mut dynamic = items.to_vec();
+            self.select(&mut dynamic, id);
+            if !dynamic.is_empty() {
+                out.push((id, dynamic));
+            }
+        }
         out
     }
 }
@@ -160,7 +267,16 @@ impl Shell {
         open: &mut Option<Target>,
     ) {
         let k = id.to_string();
-        let size = self.folders.data["sizes"][&k].as_u64().unwrap_or(1).min(2) as usize;
+        let selected = self.folders.data["sizes"][&k].as_u64().unwrap_or(3).min(3) as usize;
+        let size = if selected == 3 {
+            match apps.len() {
+                0..=4 => 0,
+                5..=9 => 1,
+                _ => 2,
+            }
+        } else {
+            selected
+        };
         let (nx, ny) = if size == 1 && apps.len() <= 4 {
             (2, 2)
         } else {
@@ -209,8 +325,8 @@ impl Shell {
                 self.folders.save(demo);
             }
             ui.horizontal(|ui| {
-                for (i, title) in ["2 × 2", "3 × 3", "4 × 3"].iter().enumerate() {
-                    if ui.selectable_label(i == size, *title).clicked() {
+                for (i, title) in ["2 × 2", "3 × 3", "4 × 3", "Авто"].iter().enumerate() {
+                    if ui.selectable_label(i == selected, *title).clicked() {
                         self.folders.data["sizes"][&k] = json!(i);
                         self.folders.save(demo);
                     }
@@ -236,7 +352,14 @@ impl Shell {
         let inner = tile.shrink(9.);
         let step = inner.width() / nx as f32;
         for (i, e) in apps.iter().take(nx * ny).enumerate() {
-            let c = inner.min + vec2((i % nx) as f32 + 0.5, (i / nx) as f32 + 0.5) * step;
+            let count = apps.len().min(nx * ny);
+            let rows = count.div_ceil(nx);
+            let row_len = if count < nx { count } else { nx };
+            let c = inner.center()
+                + vec2(
+                    (i % nx) as f32 + 0.5 - row_len as f32 / 2.,
+                    (i / nx) as f32 + 0.5 - rows as f32 / 2.,
+                ) * step;
             let cell = Rect::from_center_size(c, Vec2::splat(step));
             if i == nx * ny - 1 && apps.len() > nx * ny {
                 text(p, c, &format!("+{}", apps.len() - i), 15., ink);
@@ -262,7 +385,7 @@ impl Shell {
                 self.folders.save(demo);
             }
             if icon.on_hover_text(lang::tooltip(e, lang)).clicked() {
-                if size == 0 {
+                if selected == 0 {
                     enter = true
                 } else {
                     *open = Some(e.target.clone())
@@ -282,6 +405,23 @@ impl Shell {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dynamic_groups() {
+        let mut f = Folders::new(true);
+        let item = |title: &str| Entry {
+            title: title.into(),
+            target: Target::Shortcut(title.into()),
+        };
+        let apps = [item("Telegram Desktop"), item("Telegram"), item("Word")];
+        let mut entries = apps.iter().collect::<Vec<_>>();
+        unique(&mut entries);
+        assert_eq!(entries.len(), 2);
+        f.data["uses"]["Word"] = json!(4);
+        f.select(&mut entries, OFTEN);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "Word");
+        assert_eq!(category("Uninstall Telegram"), 9);
+    }
     use super::*;
     #[test]
     fn categories() {
