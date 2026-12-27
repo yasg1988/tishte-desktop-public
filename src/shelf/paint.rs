@@ -16,26 +16,46 @@ pub(super) fn load_fonts() {
 }
 pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
     unsafe {
-        let font = CreateFontW(
-            -height,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            4,
-            0,
-            w!("Tishte Sans"),
-        );
+        let create = |font_width| {
+            CreateFontW(
+                -height,
+                font_width,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                w!("Tishte Sans"),
+            )
+        };
+        let mut font = create(0);
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, ink);
         let txt: Vec<_> = s.encode_utf16().collect();
+        // Fit actual glyph advances rather than truncating a three-letter locale.
+        let mut size = SIZE::default();
+        let available = rect.right - rect.left;
+        if GetTextExtentPoint32W(dc, txt.as_ptr(), txt.len() as _, &mut size) != 0
+            && size.cx > available
+            && available > 0
+        {
+            let mut metrics = TEXTMETRICW::default();
+            if GetTextMetricsW(dc, &mut metrics) != 0 {
+                let narrow = create((metrics.tmAveCharWidth * available / size.cx).max(1));
+                if !narrow.is_null() {
+                    SelectObject(dc, narrow);
+                    DeleteObject(font);
+                    font = narrow;
+                }
+            }
+        }
         DrawTextW(
             dc,
             txt.as_ptr(),
@@ -47,6 +67,134 @@ pub(super) fn label(dc: HDC, mut rect: RECT, s: &str, height: i32, ink: u32) {
         DeleteObject(font);
     }
 }
+
+// Draw directly into the premultiplied DIB. Coordinates use a 24×24 grid,
+// with fractional stroke coverage so small glyphs stay crisp at all DPIs.
+struct Glyph<'a> {
+    pixels: &'a mut [u32],
+    stride: usize,
+    center: (f32, f32),
+    scale: f32,
+    ink: [u8; 4],
+}
+impl Glyph<'_> {
+    fn stroke(&mut self, a: (f32, f32), b: (f32, f32), radius: f32, width: f32) {
+        let map = |(x, y): (f32, f32)| {
+            (
+                self.center.0 + (x - 12.) * self.scale,
+                self.center.1 + (y - 12.) * self.scale,
+            )
+        };
+        let (x, y) = map(a);
+        let (x1, y1) = map(b);
+        let (dx, dy) = (x1 - x, y1 - y);
+        let len = (dx * dx + dy * dy).max(0.0001);
+        let r = radius * self.scale;
+        let half = (width * self.scale).max(1.05) * 0.5;
+        let pad = r + half + 1.;
+        let rows = self.pixels.len() / self.stride;
+        for j in (y.min(y1) - pad) as usize..((y.max(y1) + pad) as usize).min(rows) {
+            for i in (x.min(x1) - pad) as usize..((x.max(x1) + pad) as usize).min(self.stride) {
+                let px = i as f32 + 0.5 - x;
+                let py = j as f32 + 0.5 - y;
+                let t = ((px * dx + py * dy) / len).clamp(0., 1.);
+                let d = ((px - t * dx).hypot(py - t * dy) - r).abs();
+                let coverage = (half + 0.5 - d).clamp(0., 1.);
+                if coverage == 0. {
+                    continue;
+                }
+                let pixel = &mut self.pixels[j * self.stride + i];
+                let mut channels = pixel.to_le_bytes();
+                for (c, ink) in channels.iter_mut().zip(self.ink) {
+                    *c = (*c as f32 * (1. - coverage) + ink as f32 * coverage).round() as u8;
+                }
+                *pixel = u32::from_le_bytes(channels);
+            }
+        }
+    }
+    fn path(&mut self, points: &[(f32, f32)]) {
+        for p in points.windows(2) {
+            self.stroke(p[0], p[1], 0., 2.);
+        }
+    }
+    fn circle(&mut self, x: f32, y: f32, r: f32) {
+        self.stroke((x, y), (x, y), r, 2.);
+    }
+    fn draw(&mut self, index: i32) {
+        match index {
+            0 => {
+                self.path(&[(3., 14.), (3., 5.), (16., 5.)]);
+                self.path(&[(7., 9.), (21., 9.), (21., 19.), (7., 19.), (7., 9.)]);
+            }
+            1 => {
+                for x in [3., 21.] {
+                    for y in [3., 21.] {
+                        self.path(&[(x, (y + 12.) * 0.5), (x, y), ((x + 12.) * 0.5, y)]);
+                    }
+                }
+                self.circle(12., 12., 3.);
+            }
+            2 => {
+                self.circle(12., 12., 3.);
+                self.circle(12., 12., 7.4);
+                for i in 0..8 {
+                    let (s, c) = (std::f32::consts::FRAC_PI_4 * i as f32).sin_cos();
+                    self.stroke(
+                        (12. + 7.6 * c, 12. + 7.6 * s),
+                        (12. + 9.6 * c, 12. + 9.6 * s),
+                        0.,
+                        3.3,
+                    );
+                }
+            }
+            3 => {
+                for (x, y) in [(8., 7.), (16., 17.)] {
+                    self.path(&[(3., y), (x - 2.7, y)]);
+                    self.circle(x, y, 2.7);
+                    self.path(&[(x + 2.7, y), (21., y)]);
+                }
+            }
+            4 => {
+                self.circle(12., 12., 9.5);
+                self.path(&[(3., 12.), (21., 12.)]);
+                for x in [8., 16.] {
+                    self.path(&[(12., 3.), (x, 8.), (x, 16.), (12., 21.)]);
+                }
+            }
+            5 => {
+                self.path(&[(1., 5.), (23., 5.), (23., 19.), (1., 19.), (1., 5.)]);
+                for x in [6., 12., 18.] {
+                    self.stroke((x, 10.), (x, 10.), 0., 2.6);
+                }
+                self.path(&[(8., 15.), (16., 15.)]);
+            }
+            7 => {
+                self.path(&[
+                    (4., 17.),
+                    (6., 13.),
+                    (6., 9.),
+                    (7., 6.),
+                    (10., 4.),
+                    (14., 4.),
+                    (17., 6.),
+                    (18., 9.),
+                    (18., 13.),
+                    (20., 17.),
+                    (4., 17.),
+                ]);
+                self.path(&[(10., 20.), (12., 21.), (14., 20.)]);
+                self.path(&[(12., 2.), (12., 4.)]);
+            }
+            8 => self.path(&[(5., 10.), (12., 17.), (19., 10.)]),
+            9 => {
+                self.path(&[(6., 6.), (18., 18.)]);
+                self.path(&[(18., 6.), (6., 18.)]);
+            }
+            _ => {}
+        }
+    }
+}
+
 // Some applications expose progress and unread counts directly in their
 // window titles. Never infer transfers from an arbitrary percentage in a page.
 fn progress(title: &str) -> Option<i32> {
@@ -118,6 +266,14 @@ impl Face<'_> {
             let [r, g, b] = crate::shell::glass_tint(self.config.theme);
             let dark = r < 128;
             let ink = if dark { 0xffffff } else { 0x402510 };
+            let count = w / u - super::FIXED_SLOTS;
+            let tray = (count + 1) * u;
+            let hover_x = if self.expanded && self.hover > count {
+                let (l, r) = super::tray_bounds(self.hover - count - 1, u);
+                tray + (l + r) / 2
+            } else {
+                self.hover * u + u / 2
+            };
             let fg = GetForegroundWindow() as isize;
             let accent = if dark { 0xe9ff85 } else { 0x451592 };
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
@@ -127,11 +283,14 @@ impl Face<'_> {
                     let dx = (h / 2 - x.min(w - 1 - x)).max(0) as f32;
                     let dy = (h / 2 - y.min(h - 1 - y)) as f32;
                     let edge = h as f32 * 0.5 - dx.hypot(dy);
-                    let distance = ((x - self.hover * u - u / 2) as f32).hypot(dy);
+                    let distance = ((x - hover_x) as f32).hypot(dy);
                     let hot = if self.hover < 0 {
                         0
                     } else {
-                        ((1. - distance / (u as f32 * 0.79)).max(0.) * 88.) as i32
+                        ((1. - distance
+                            / (u as f32 * if self.hover > count { 0.49 } else { 0.79 }))
+                        .max(0.)
+                            * 88.) as i32
                     };
                     let gleam = if edge < 1.6 {
                         if y < h / 2 { 180 } else { 110 }
@@ -153,7 +312,12 @@ impl Face<'_> {
                     } else {
                         0
                     };
-                    let light = (gleam + (h - y) * 32 / h + hot + halo).min(235);
+                    let divider = if self.expanded && x == tray && y > h / 4 && y < 3 * h / 4 {
+                        75
+                    } else {
+                        0
+                    };
+                    let light = (divider + gleam + (h - y) * 32 / h + hot + halo).min(235);
                     let alpha = ((if self.config.clear {
                         if dark { 143 } else { 155 }
                     } else {
@@ -168,7 +332,6 @@ impl Face<'_> {
                 }
             }
             let dot = CreateSolidBrush(accent);
-            let count = w / u - 4;
             if !self.expanded {
                 let line = RECT {
                     left: w / 2 - u / 2,
@@ -178,7 +341,7 @@ impl Face<'_> {
                 };
                 FillRect(dc, &line, dot);
             }
-            for i in 0..if self.expanded { count + 4 } else { 0 } {
+            for i in 0..if self.expanded { count + 1 } else { 0 } {
                 let x = i * u;
                 let cell = RECT {
                     left: x,
@@ -227,37 +390,8 @@ impl Face<'_> {
                     }
                 } else if self.more && i == count {
                     text.push('…')
-                } else if i <= count {
-                    continue;
-                } else if i == count + 1 {
-                    let mid = h / 2;
-                    label(
-                        dc,
-                        RECT {
-                            top: h / 10,
-                            bottom: mid,
-                            ..cell
-                        },
-                        &format!("{:02}", self.config.workspace + 1),
-                        u / 4,
-                        ink,
-                    );
-                    label(
-                        dc,
-                        RECT {
-                            top: mid,
-                            bottom: h - h / 10,
-                            ..cell
-                        },
-                        &crate::lang::keyboard_code(self.keyboard),
-                        u * 3 / 10,
-                        ink,
-                    );
-                    continue;
-                } else if i == count + 2 {
-                    text.push('◉')
                 } else {
-                    text.push('×')
+                    continue;
                 }
                 let progress = if self.hover == i { self.phase } else { 0 };
                 let side = u * (30 + progress * 2) / 45;
@@ -317,6 +451,64 @@ impl Face<'_> {
             }
             DeleteObject(dot);
             GdiFlush();
+            if self.expanded {
+                let [red, green, blue, _] = ink.to_le_bytes();
+                for index in 0..10 {
+                    let (l, r) = super::tray_bounds(index, u);
+                    let cell = RECT {
+                        left: tray + l,
+                        top: 0,
+                        right: tray + r,
+                        bottom: h,
+                    };
+                    let width = r - l;
+                    let stacked = matches!(index, 4 | 5);
+                    if index != 6 {
+                        let side = if stacked {
+                            (width * 3 / 5).max(12).min(width - 2)
+                        } else {
+                            (width * 2 / 3).max(14).min(width - 2)
+                        };
+                        Glyph {
+                            pixels,
+                            stride: w as usize,
+                            center: (
+                                (cell.left + cell.right) as f32 * 0.5,
+                                h as f32 * if stacked { 0.32 } else { 0.5 },
+                            ),
+                            scale: side.max(1) as f32 / 24.,
+                            ink: [blue, green, red, 255],
+                        }
+                        .draw(index);
+                    }
+                }
+                // Batch GDI labels after direct pixel writes.
+                for index in [4, 5, 6] {
+                    let (l, r) = super::tray_bounds(index, u);
+                    let text = match index {
+                        4 => ["RU", "MHR", "MRJ", "TT"]
+                            .get(self.config.language)
+                            .unwrap_or(&"RU")
+                            .to_string(),
+                        5 => crate::lang::keyboard_code(self.keyboard),
+                        _ => desktop::clock(),
+                    };
+                    let clock = index == 6;
+                    let cell = RECT {
+                        left: tray + l,
+                        top: if clock { 0 } else { h * 2 / 5 },
+                        right: tray + r,
+                        bottom: h,
+                    };
+                    let height = if clock {
+                        (u * 30 / 100).max(11)
+                    } else {
+                        (u * 23 / 100).max(10)
+                    };
+                    label(dc, cell, &text, height, ink);
+                }
+                GdiFlush();
+            }
             // GDI text and opaque brush strokes clear the alpha byte.
             for pixel in pixels.iter_mut() {
                 if *pixel >> 24 == 0 {
@@ -370,6 +562,26 @@ impl Face<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_glyphs_are_visible_and_stay_inside_the_cell() {
+        for index in [0, 1, 2, 3, 4, 5, 7, 8, 9] {
+            let mut pixels = [0u32; 18 * 18];
+            Glyph {
+                pixels: &mut pixels,
+                stride: 18,
+                center: (9., 9.),
+                scale: 14. / 24.,
+                ink: [255; 4],
+            }
+            .draw(index);
+            assert!(pixels.iter().any(|p| *p >> 24 > 160));
+            for (i, p) in pixels.iter().enumerate() {
+                if matches!(i % 18, 0 | 17) || matches!(i / 18, 0 | 17) {
+                    assert_eq!(*p, 0);
+                }
+            }
+        }
+    }
     #[test]
     fn title_signals_are_conservative() {
         assert_eq!(progress("45% complete"), Some(45));

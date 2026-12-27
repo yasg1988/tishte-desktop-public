@@ -34,7 +34,7 @@ use windows_sys::{
 pub struct Config {
     pub pins: Vec<Entry>,
     pub language: usize,
-    pub workspace: usize,
+
     pub clear: bool,
     pub theme: usize,
     pub hide: bool,
@@ -43,7 +43,8 @@ pub struct Config {
 #[derive(Default)]
 struct Shared {
     start: AtomicBool,
-    workspace: AtomicBool,
+    pin_requests: Mutex<Vec<std::path::PathBuf>>,
+    actions: std::sync::atomic::AtomicU32,
     zen: AtomicBool,
     wide: AtomicBool,
     config: Mutex<Config>,
@@ -81,8 +82,11 @@ impl Shelf {
     pub fn requested(&self) -> bool {
         self.shared.start.swap(false, Ordering::AcqRel)
     }
-    pub fn workspace_requested(&self) -> bool {
-        self.shared.workspace.swap(false, Ordering::AcqRel)
+    pub fn take_pins(&self) -> Vec<std::path::PathBuf> {
+        std::mem::take(&mut *self.shared.pin_requests.lock().unwrap())
+    }
+    pub fn take_actions(&self) -> u32 {
+        self.shared.actions.swap(0, Ordering::AcqRel)
     }
     pub fn alive(&self) -> bool {
         unsafe { IsWindow(self.hwnd as HWND) != 0 }
@@ -96,6 +100,13 @@ impl Drop for Shelf {
     }
 }
 
+// Start plus a six-unit tray. The clock occupies two of eleven segments.
+const FIXED_SLOTS: i32 = 7;
+fn tray_bounds(index: i32, u: i32) -> (i32, i32) {
+    let start = index + i32::from(index > 6);
+    let edge = |part: i32| part * (FIXED_SLOTS - 1) * u / 11;
+    (edge(start), edge(start + 1 + i32::from(index == 6)))
+}
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Layout {
     screen: Screen,
@@ -118,7 +129,7 @@ impl Page {
         Self::for_density(sw, dpi, len, index, Density::Standard)
     }
     fn for_density(sw: i32, dpi: i32, len: usize, index: usize, density: Density) -> Self {
-        let capacity = ((sw - 24) / density.min(dpi) - 4).max(2) as usize;
+        let capacity = ((sw - 24) / density.min(dpi) - FIXED_SLOTS).max(2) as usize;
         let more = len > capacity;
         let size = capacity - usize::from(more);
         let start = (index % len.div_ceil(size).max(1)) * size;
@@ -148,11 +159,14 @@ impl Layout {
     ) -> Self {
         let scale = dpi.max(96).min((sw / 13).max(48));
         let available = sw - 24;
-        let unit = density.unit(scale).min(available / (count + 4)).max(1);
+        let unit = density
+            .unit(scale)
+            .min(available / (count + FIXED_SLOTS))
+            .max(1);
         // Never let the minimized handle bleed into a monitor below.
         let height = if expanded { unit * 5 / 4 } else { 10 };
         let width = if expanded {
-            (count + 4) * unit
+            (count + FIXED_SLOTS) * unit
         } else {
             unit * 3
         };
@@ -175,7 +189,15 @@ impl Layout {
     }
     fn hit(self, x: i32, y: i32) -> i32 {
         if x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height {
-            (x - self.x) / self.unit
+            let local = x - self.x;
+            let base = self.width / self.unit - FIXED_SLOTS + 1;
+            if base <= 0 || local < base * self.unit {
+                return local / self.unit;
+            }
+            let offset = local - base * self.unit;
+            (0..10)
+                .find(|&j| offset < tray_bounds(j, self.unit).1)
+                .map_or(-1, |j| base + j)
         } else {
             -1
         }
@@ -243,6 +265,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
         let mut expanded = false;
         let mut foreground = null_mut();
         let mut keyboard = 0;
+        let mut minute = String::new();
         let mut keyboard_check = Instant::now();
         paint::load_fonts();
         let mut clicked = None;
@@ -313,6 +336,9 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                     || keyboard == 0
                     || keyboard_check.elapsed() >= Duration::from_millis(160)
                 {
+                    let now = desktop::clock();
+                    dirty |= minute != now;
+                    minute = now;
                     let next = crate::lang::keyboard_id();
                     dirty |= keyboard != next;
                     keyboard = next;
@@ -383,7 +409,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 let next = screen.place(Layout::for_density(sw, sh, dpi, slots, expanded, density));
                 let wide = screen.left == 0
                     && screen.top == 0
-                    && Layout::for_density(sw, sh, dpi, slots, true, density).x < 464 * dpi / 96;
+                    && Layout::for_density(sw, sh, dpi, slots, true, density).x < 220 * dpi / 96;
                 if state.wide.swap(wide, Ordering::AcqRel) != wide {
                     ctx.request_repaint();
                 }
@@ -480,7 +506,10 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                         SetCapture(bar);
                         down = Some((i, it.key.clone()));
                     } else {
-                        dock.toggle(it);
+                        if let Some(path) = dock.toggle(it, &config.pins) {
+                            state.pin_requests.lock().unwrap().push(path);
+                            ctx.request_repaint();
+                        }
                         dock_version = Dock::version();
                         last = None;
                         hover = -1;
@@ -546,7 +575,7 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 }
                 if let Some(item) = page.item(i).and_then(|idx| items.get(idx))
                     && item.windows.len() > 1
-                    && i <= layout.width / layout.unit - 4
+                    && i <= page.slots
                 {
                     hover = i;
                     clicked = None;
@@ -558,21 +587,25 @@ fn run(root: HWND, ctx: eframe::egui::Context, state: Arc<Shared>, tx: mpsc::Syn
                 peek.hide();
                 since = Instant::now();
                 clicked = Some(i);
-                let count = layout.width / layout.unit - 4;
-                if i == 0 || i == count + 1 {
+                let button = i - page.slots - 1;
+                if i == 0 || (0..=4).contains(&button) {
                     if i == 0 {
-                        state.start.store(true, Ordering::Release)
+                        state.start.store(true, Ordering::Release);
                     } else {
-                        state.workspace.store(true, Ordering::Release)
+                        state.actions.fetch_or(1 << button, Ordering::AcqRel);
                     }
-                    if IsIconic(root) != 0 {
-                        ShowWindowAsync(root, SW_RESTORE);
+                    if button != 4 {
+                        if IsIconic(root) != 0 {
+                            ShowWindowAsync(root, SW_RESTORE);
+                        }
+                        SetForegroundWindow(root);
                     }
-                    SetForegroundWindow(root);
                     ctx.request_repaint();
-                } else if i == count + 2 {
+                } else if matches!(button, 6 | 7) {
                     desktop::notifications()
-                } else if i == count + 3 {
+                } else if button == 8 {
+                    ShowWindowAsync(root, SW_MINIMIZE);
+                } else if button == 9 {
                     PostMessageW(root, WM_CLOSE, 0, 0);
                 } else if page.item(i).is_some() {
                     desktop::open(&items[page.start + (i - 1) as usize].targets()[0].target);
@@ -609,7 +642,14 @@ mod tests {
                 assert_eq!(l.hit(l.x - 1, l.y), -1);
                 assert_eq!(l.hit(l.x + l.width, l.y), -1);
                 assert_eq!(l.hit(l.x, l.y + l.height), -1);
-                for i in 0..count + 4 {
+                let left = l.x + (count + 1) * l.unit;
+                for j in 0..10 {
+                    let (start, end) = tray_bounds(j, l.unit);
+                    for x in [start, end - 1] {
+                        assert_eq!(l.hit(left + x, l.y + l.height / 2), count + 1 + j);
+                    }
+                }
+                for i in 0..=count {
                     assert_eq!(l.hit(l.x + i * l.unit + l.unit / 2, l.y + l.height / 2), i);
                 }
             }

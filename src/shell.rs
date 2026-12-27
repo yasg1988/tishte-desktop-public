@@ -41,20 +41,6 @@ pub fn fonts(f: &mut FontDefinitions) {
         );
     }
 }
-const APPS: [&str; 12] = [
-    "File Explorer",
-    "Google Chrome",
-    "Telegram",
-    "ChatGPT-Codex",
-    "Word",
-    "Excel",
-    "PowerPoint",
-    "OneNote",
-    "Microsoft Edge",
-    "Git Bash",
-    "Windows PowerShell",
-    "Access",
-];
 macro_rules! theme {
     ($i:literal) => {
         (
@@ -161,14 +147,7 @@ fn fitted(p: &Painter, s: &str, size: f32, width: f32) -> String {
 fn uv() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.))
 }
-fn tray_y(a: Rect, app: &Panel) -> f32 {
-    let crowded = app
-        .session
-        .shelf
-        .as_ref()
-        .map_or(a.width() < 1560., |s| s.wide());
-    a.height() - if crowded { 169. } else { 87. }
-}
+const TOP_INSET: f32 = 22.;
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
@@ -561,6 +540,38 @@ impl Shell {
             Color32::from_rgb(121, 21, 61)
         };
         let pointer = ctx.pointer_hover_pos().unwrap_or(Pos2::ZERO);
+        if let Some(bar) = &app.session.shelf {
+            for path in bar.take_pins() {
+                if !app.extra.toggle_pin(&path, app.demo || self.tour) {
+                    app.error = true;
+                }
+            }
+        }
+        let actions = app.session.shelf.as_ref().map_or(0, |s| s.take_actions());
+        if actions != 0 {
+            if actions & 2 != 0 {
+                self.zen = !self.zen;
+            } else {
+                self.zen = false;
+            }
+            if actions & 16 != 0 {
+                app.language = (app.language + 1) % LANGS.len();
+                l = LANGS[app.language];
+                self.page = 0;
+                if !app.demo && !self.tour {
+                    pref("language.txt", l.code);
+                }
+            }
+            if actions & 15 != 0 {
+                self.settings.show = actions & 4 != 0 && !self.settings.show;
+                self.effects.controls = actions & 8 != 0 && !self.effects.controls;
+                self.menu = false;
+                self.player = false;
+                self.gallery = None;
+                self.tasks = tasks::Tasks::default();
+                self.files = files::Browser::default();
+            }
+        }
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
         let mut tasks_requested =
             !self.tour && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11));
@@ -586,8 +597,8 @@ impl Shell {
             self.settings.show = false;
         } else if pressed(Key::Escape) && self.gallery.is_some() {
             self.gallery = None;
-        } else if pressed(Key::Escape) && self.menu && self.folders.active.take().is_some() {
-            self.page = self.folders.parent;
+        } else if pressed(Key::Escape) && self.menu && self.folders.active.is_some() {
+            self.page = self.folders.back();
             app.query.clear();
         } else if pressed(Key::Escape) {
             if self.menu || self.player || self.zen {
@@ -681,7 +692,7 @@ impl Shell {
                     .any(|e| matches!(&e.target,Target::Shortcut(p) if p==path))
             });
         }
-        let button = box_at(24., 20., 56., 56.);
+        let button = box_at(24., TOP_INSET, 50., 50.);
         self.glass(&p, a, button, 18);
         if !self.tour {
             self.file_button(ui, &p, a, ink, app.language);
@@ -748,93 +759,128 @@ impl Shell {
                     open = Some(e.target)
                 }
             }
-            let ty = tray_y(a, app);
-            let tray = box_at(w - 450., ty, 426., 50.);
-            self.glass(&p, a, tray, 25);
-            for x in [w - 305., w - 243., w - 175., w - 106.] {
-                p.vline(
-                    x,
-                    ty + 14. ..=ty + 36.,
-                    Stroke::new(1., ink.gamma_multiply(0.27)),
-                );
-            }
-            let lang = box_at(w - 304., ty + 1., 60., 48.);
-            text(&p, lang.center(), &l.code.to_ascii_uppercase(), 15., ink);
-            let kb = box_at(w - 242., ty + 1., 66., 48.);
-            let c = kb.center() - vec2(16., 0.);
-            p.rect_stroke(
-                Rect::from_center_size(c, vec2(18., 13.)),
-                3,
-                Stroke::new(1.3, ink),
-                StrokeKind::Inside,
+            let is_pin = |app: &Panel, e: &Entry| matches!(&e.target,Target::Shortcut(path) if app.extra.pins.contains(path));
+
+            let base: Vec<_> = app
+                .apps
+                .iter()
+                .filter(|e| is_pin(app, e))
+                .cloned()
+                .collect();
+            let count = base.len().min(9).min(((w - 750.) / 64.).max(1.) as usize);
+            let native_bar = app.session.shelf.is_some();
+            let hide = ctx.animate_bool_with_time(
+                ui.id().with("hide"),
+                !native_bar && self.autohide && !self.menu && pointer.y < h - 117.,
+                0.24,
             );
-            for dx in [-5., 0., 5.] {
-                for dy in [-3., 0.] {
-                    p.circle_filled(c + vec2(dx, dy), 0.9, ink);
-                }
-            }
-            p.hline(c.x - 4. ..=c.x + 4., c.y + 3., Stroke::new(1., ink));
-            text(
-                &p,
-                kb.center() + vec2(11., 0.),
-                &lang::keyboard_code(lang::keyboard_id()),
-                14.,
-                ink,
+            let ty = h - 87. + hide * 96.;
+            let dock = box_at(
+                w - 530. - count as f32 * 64.,
+                ty - 15.,
+                506. + count as f32 * 64.,
+                80.,
             );
-            ui.interact(kb, ui.id().with("keyboard-layout"), Sense::hover())
-                .on_hover_text(
-                    [
-                        "Раскладка клавиатуры",
-                        "Клавиатуре",
-                        "Клавиатура",
-                        "Клавиатура",
-                    ][app.language],
-                );
-            ctx.request_repaint_after(Duration::from_millis(250));
-            if hit(ui, lang, "language")
-                .on_hover_text(
-                    [
-                        "Язык интерфейса Тиште",
-                        "Тиште йылме",
-                        "Тиште йӹлмӹ",
-                        "Тиште интерфейсы теле",
-                    ][app.language],
-                )
-                .clicked()
-            {
-                app.language = (app.language + 1) % LANGS.len();
-                l = LANGS[app.language];
-                self.page = 0;
-                ctx.request_repaint();
-                if !app.demo && !self.tour {
-                    pref("language.txt", LANGS[app.language].code)
+            let lang = if native_bar {
+                Rect::NOTHING
+            } else {
+                box_at(w - 304., ty + 1., 60., 48.)
+            };
+            if !native_bar {
+                self.glass(&p, a, dock, 36);
+                let zen = box_at(w - 444., ty + 3., 44., 44.);
+                text(&p, zen.center(), "F9", 15., ink);
+                if hit(ui, zen, "zen").clicked() {
+                    self.zen = true;
+                    self.menu = false;
                 }
-            }
-            text(&p, pos2(w - 142., ty + 25.), &desktop::clock(), 16., ink);
-            for (i, label) in ["–", "×"].iter().enumerate() {
-                let r = box_at(w - 102. + i as f32 * 36., ty + 4., 36., 41.);
-                text(&p, r.center(), label, 21., ink);
-                let response = hit(ui, r, ("frame", i));
-                let response = if i == 1 && app.session.guard.is_some() {
-                    response.on_hover_text(format!(
-                        "{} · Windows\nCtrl + Shift + F12 · {}",
-                        l.close,
+                self.settings_button(ui, app, &p, a, ink, ty);
+
+                for x in [w - 305., w - 243., w - 175., w - 106.] {
+                    p.vline(
+                        x,
+                        ty + 14. ..=ty + 36.,
+                        Stroke::new(1., ink.gamma_multiply(0.27)),
+                    );
+                }
+
+                text(&p, lang.center(), &l.code.to_ascii_uppercase(), 15., ink);
+                let kb = box_at(w - 242., ty + 1., 66., 48.);
+                let c = kb.center() - vec2(16., 0.);
+                p.rect_stroke(
+                    Rect::from_center_size(c, vec2(18., 13.)),
+                    3,
+                    Stroke::new(1.3, ink),
+                    StrokeKind::Inside,
+                );
+                for dx in [-5., 0., 5.] {
+                    for dy in [-3., 0.] {
+                        p.circle_filled(c + vec2(dx, dy), 0.9, ink);
+                    }
+                }
+                p.hline(c.x - 4. ..=c.x + 4., c.y + 3., Stroke::new(1., ink));
+                text(
+                    &p,
+                    kb.center() + vec2(11., 0.),
+                    &lang::keyboard_code(lang::keyboard_id()),
+                    14.,
+                    ink,
+                );
+                ui.interact(kb, ui.id().with("keyboard-layout"), Sense::hover())
+                    .on_hover_text(
                         [
-                            "Отключить автозапуск",
-                            "Автозапускым чарнаш",
-                            "Автозапускым чарнаш",
-                            "Автоэшләтүне сүндерү"
-                        ][app.language]
-                    ))
-                } else {
-                    response
-                };
-                if response.clicked() {
-                    ctx.send_viewport_cmd(if i == 0 {
-                        ViewportCommand::Minimized(true)
+                            "Раскладка клавиатуры",
+                            "Клавиатуре",
+                            "Клавиатура",
+                            "Клавиатура",
+                        ][app.language],
+                    );
+                ctx.request_repaint_after(Duration::from_millis(250));
+                if hit(ui, lang, "language")
+                    .on_hover_text(
+                        [
+                            "Язык интерфейса Тиште",
+                            "Тиште йылме",
+                            "Тиште йӹлмӹ",
+                            "Тиште интерфейсы теле",
+                        ][app.language],
+                    )
+                    .clicked()
+                {
+                    app.language = (app.language + 1) % LANGS.len();
+                    l = LANGS[app.language];
+                    self.page = 0;
+                    ctx.request_repaint();
+                    if !app.demo && !self.tour {
+                        pref("language.txt", LANGS[app.language].code)
+                    }
+                }
+                text(&p, pos2(w - 142., ty + 25.), &desktop::clock(), 16., ink);
+                for (i, label) in ["–", "×"].iter().enumerate() {
+                    let r = box_at(w - 102. + i as f32 * 36., ty + 4., 36., 41.);
+                    text(&p, r.center(), label, 21., ink);
+                    let response = hit(ui, r, ("frame", i));
+                    let response = if i == 1 && app.session.guard.is_some() {
+                        response.on_hover_text(format!(
+                            "{} · Windows\nCtrl + Shift + F12 · {}",
+                            l.close,
+                            [
+                                "Отключить автозапуск",
+                                "Автозапускым чарнаш",
+                                "Автозапускым чарнаш",
+                                "Автоэшләтүне сүндерү"
+                            ][app.language]
+                        ))
                     } else {
-                        ViewportCommand::Close
-                    })
+                        response
+                    };
+                    if response.clicked() {
+                        ctx.send_viewport_cmd(if i == 0 {
+                            ViewportCommand::Minimized(true)
+                        } else {
+                            ViewportCommand::Close
+                        })
+                    }
                 }
             }
             if self.menu || self.settings.show || self.gallery.is_some() {
@@ -845,7 +891,7 @@ impl Shell {
             }
             self.island(app, ui, a, ink, accent, t);
             if !self.effects.controls && (w > 1320. || !self.menu) {
-                let card = box_at(w - 263., 100., 239., 134.);
+                let card = box_at(w - 263., TOP_INSET, 239., 134.);
                 self.glass(&p, a, card, 28);
                 text(
                     &p,
@@ -871,7 +917,7 @@ impl Shell {
                 if hit(ui, card, "weather-card").clicked() && !app.demo && !self.tour {
                     app.extra.weather.poll(true, &app.extra.tx, &ctx)
                 }
-                let stats = box_at(w - 263., 246., 239., 82.);
+                let stats = box_at(w - 263., card.bottom() + 12., 239., 82.);
                 self.glass(&p, a, stats, 23);
                 tasks_requested |= !self.tour && hit(ui, stats, "system-tasks").clicked();
                 let date = format!(
@@ -907,86 +953,17 @@ impl Shell {
                     }
                 }
             }
-            let order: &[&str] = match self.workspace {
-                1 => &[
-                    "Git Bash",
-                    "Windows PowerShell",
-                    "ChatGPT-Codex",
-                    "Git GUI",
-                    "Command Prompt",
-                    "Google Chrome",
-                    "File Explorer",
-                    "Telegram",
-                    "Task Manager",
-                    "Word",
-                    "Excel",
-                    "Microsoft Edge",
-                ],
-                2 => &[
-                    "Word",
-                    "Excel",
-                    "PowerPoint",
-                    "Access",
-                    "OneNote",
-                    "Outlook (classic)",
-                    "File Explorer",
-                    "Telegram",
-                    "Google Chrome",
-                    "ChatGPT-Codex",
-                    "Microsoft Edge",
-                    "OneDrive",
-                ],
-                3 => &[
-                    "Telegram",
-                    "Google Chrome",
-                    "Windows Media Player Legacy",
-                    "Microsoft Edge",
-                    "OneNote",
-                    "File Explorer",
-                    "OneDrive",
-                    "ChatGPT-Codex",
-                ],
-                _ => &APPS,
-            };
-            let mut entries: Vec<_> = order
-                .iter()
-                .filter_map(|s| app.apps.iter().find(|e| e.title.eq_ignore_ascii_case(s)))
-                .cloned()
-                .collect();
-            let is_pin = |e: &Entry| matches!(&e.target,Target::Shortcut(path) if app.extra.pins.contains(path));
-            entries.retain(|e| !is_pin(e));
-            let mut base: Vec<_> = app.apps.iter().filter(|e| is_pin(e)).cloned().collect();
-            let pin_count = base.len();
-            base.extend(entries);
-            if base.is_empty() {
-                base = app.apps.clone()
-            }
-
-            let count = base.len().min(9).min(((w - 514.) / 64.).max(1.) as usize);
             let change_workspace = if let Some(bar) = &app.session.shelf {
                 bar.update(crate::shelf::Config {
-                    pins: base[..pin_count.max(9).min(base.len())].to_vec(),
+                    pins: base.clone(),
                     language: app.language,
                     theme: k,
                     clear: self.clear,
                     hide: self.autohide,
                     menu: self.menu,
-                    workspace: self.workspace,
                 });
-                bar.workspace_requested()
+                actions & 1 != 0
             } else {
-                let hide = ctx.animate_bool_with_time(
-                    ui.id().with("hide"),
-                    self.autohide && !self.menu && pointer.y < h - 117.,
-                    0.24,
-                );
-                let dock = box_at(
-                    mid - (count as f32 * 64. + 82.) / 2.,
-                    h - 103. + hide * 99.,
-                    count as f32 * 64. + 82.,
-                    80.,
-                );
-                self.glass(&p, a, dock, 36);
                 for (i, e) in base.iter().take(count).enumerate() {
                     let r = box_at(
                         dock.left() + 10. + i as f32 * 64.,
@@ -1007,14 +984,12 @@ impl Shell {
                         open = Some(e.target.clone())
                     }
                 }
-                let ws = box_at(dock.right() - 69., dock.top() + 10., 58., 60.);
-                text(
-                    &p,
-                    ws.center(),
-                    &format!("{:02}", self.workspace + 1),
-                    19.,
-                    ink,
-                );
+                let ws = box_at(w - 518., dock.top() + 10., 58., 60.);
+                for offset in [-3., 3.] {
+                    let r =
+                        Rect::from_center_size(ws.center() + vec2(offset, offset), vec2(20., 15.));
+                    p.rect_stroke(r, 3, Stroke::new(1.8, ink), StrokeKind::Inside);
+                }
                 hit(ui, ws, "workspace").clicked()
             };
             if change_workspace {
@@ -1032,18 +1007,14 @@ impl Shell {
             } else {
                 0.
             };
-            self.settings_button(ui, app, &p, a, ink);
+
             let theme = box_at(23., h - 87. - lift, 182., 50.);
             self.glass(&p, a, theme, 24);
-            let title = format!(
-                "{}  {}   ›",
-                if self.choice == AUTO {
-                    "◷".to_string()
-                } else {
-                    format!("{:02}", k + 1)
-                },
-                NAMES[k]
-            );
+            let title = if self.choice == AUTO {
+                format!("◷  {}   ›", NAMES[k])
+            } else {
+                format!("{}   ›", NAMES[k])
+            };
             text(
                 &p,
                 theme.center(),
@@ -1066,12 +1037,6 @@ impl Shell {
                 if !self.tour && !app.demo {
                     pref(&theme_file(self.workspace), &saved(self.choice))
                 }
-            }
-            let zen = box_at(w - 444., ty + 3., 44., 44.);
-            text(&p, zen.center(), "F9", 15., ink);
-            if hit(ui, zen, "zen").clicked() {
-                self.zen = true;
-                self.menu = false;
             }
             if !self.menu {
                 ctx.animate_bool_with_time(ui.id().with("menu-up"), false, 0.22);
@@ -1117,8 +1082,7 @@ impl Shell {
                         ink,
                     );
                     if hit(ui, back, "back-folder").clicked() {
-                        self.page = self.folders.parent;
-                        self.folders.active = None;
+                        self.page = self.folders.back();
                         app.query.clear();
                     }
                 } else {
@@ -1187,12 +1151,17 @@ impl Shell {
                     &ctx,
                 );
                 let documents = self.folders.files.hits.clone();
-                let mut items = if self.win {
+                let normal =
+                    !self.win && !self.only_pins && app.query.trim().is_empty() && !self.tour;
+                let tiles = normal && self.folders.view == 0;
+                let mut items = if tiles {
+                    app.apps.iter().collect()
+                } else if self.win {
                     search::results(app.language, app.windows.iter(), &app.query)
                 } else if self.only_pins {
                     search::results(
                         app.language,
-                        app.apps.iter().filter(|e| is_pin(e)),
+                        app.apps.iter().filter(|e| is_pin(app, e)),
                         &app.query,
                     )
                 } else {
@@ -1207,9 +1176,6 @@ impl Shell {
                     )
                 };
 
-                let normal =
-                    !self.win && !self.only_pins && app.query.trim().is_empty() && !self.tour;
-                let tiles = normal && self.folders.view == 0 && self.folders.active.is_none();
                 let list = normal && self.folders.view == 2;
                 let expand = ctx.animate_bool_with_time(
                     ui.id().with("folder-open"),
@@ -1221,7 +1187,7 @@ impl Shell {
                 } else {
                     0.
                 };
-                if !self.win {
+                if !tiles && !self.win {
                     folders::unique(&mut items);
                 }
                 if calculated.is_some() {
@@ -1232,27 +1198,15 @@ impl Shell {
                 }
                 let app_count = items.len();
                 items.extend(documents.iter());
-                if normal && !demo && self.folders.view == 0 {
-                    self.folders.recent(&app.apps);
-                }
-                if normal && let Some(id) = self.folders.active {
-                    self.folders.select(&mut items, id);
-                }
                 if list {
                     items.sort_by_cached_key(|e| lang::caption(e, app.language).to_lowercase());
                 }
                 let groups = if tiles {
-                    self.folders.groups(&items)
+                    self.folders.groups(&mut items)
                 } else {
                     vec![]
                 };
-                let cols = if width < 710. { 3 } else { 4 };
-                let pages = if tiles {
-                    groups.len().div_ceil(cols)
-                } else {
-                    items.len().div_ceil(12)
-                }
-                .max(1);
+                let pages = (groups.len() + items.len()).div_ceil(12).max(1);
                 self.page = self.page.min(pages - 1);
                 if let Some(value) = calculated {
                     let answer = box_at(left + 28., y + 154., width - 56., 146.);
@@ -1267,10 +1221,11 @@ impl Shell {
                     if hit(ui, answer, "answer").clicked() || pressed(Key::Enter) {
                         ctx.copy_text(value);
                     }
-                } else if items.is_empty() {
+                } else if items.is_empty() && groups.is_empty() {
                     text(&p, panel.center(), l.empty, 18., ink)
                 }
-                if !tiles
+                if (!tiles || self.folders.active.is_some())
+                    && groups.is_empty()
                     && !Popup::is_any_open(&ctx)
                     && pressed(Key::Enter)
                     && self.page * 12 < app_count
@@ -1279,176 +1234,177 @@ impl Shell {
                     open = Some(items[self.page * 12].target.clone());
                 }
                 let mut pin = None;
-                if items.is_empty() {
-                    self.page = 0;
+                let first = self.page * 12;
+                for (i, (id, apps)) in groups.iter().skip(first).take(12).enumerate() {
+                    let rw = (width - 32.) / 6.;
+                    let r = box_at(
+                        left + 16. + rw * (i % 6) as f32,
+                        y + 133. + slide + 112. * (i / 6) as f32,
+                        rw,
+                        108.,
+                    );
+                    self.tile(ui, &p, r, *id, apps, app.language, ink, demo, &mut open);
                 }
-                if tiles {
-                    let step = (width - 30.) / cols as f32;
-                    for (i, (id, apps)) in
-                        groups.iter().skip(self.page * cols).take(cols).enumerate()
-                    {
-                        let r = box_at(left + 15. + i as f32 * step, y + 132., step, 224.);
-                        self.tile(ui, &p, r, *id, apps, app.language, ink, demo, &mut open);
-                    }
-                } else {
-                    for (i, e) in items.drain(..).skip(self.page * 12).take(12).enumerate() {
-                        let r = if list {
-                            let rw = (width - 32.) / 3.;
-                            box_at(
-                                left + 16. + rw * (i / 4) as f32,
-                                y + 132. + 55. * (i % 4) as f32,
-                                rw,
-                                52.,
-                            )
-                        } else {
-                            let rw = (width - 32.) / 6.;
-                            box_at(
-                                left + 16. + rw * (i % 6) as f32,
-                                y + 141. + slide + 110. * (i / 6) as f32,
-                                rw,
-                                98.,
-                            )
-                        };
-                        let doc = self.page * 12 + i >= app_count;
-                        let cmd = self.page == 0 && i == 0 && action.is_some();
-                        if doc || cmd {
-                            let b = hit(ui, r, ("local", i));
-                            if b.hovered() {
-                                p.rect_filled(r, 16, Color32::from_white_alpha(64));
-                            }
-                            let badge = if cmd {
-                                "↗".into()
-                            } else if let Target::Shortcut(path) = &e.target {
-                                if e.title.ends_with(" /") {
-                                    "[  ]".into()
-                                } else {
-                                    path.extension()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .to_uppercase()
-                                }
-                            } else {
-                                String::new()
-                            };
-                            let card =
-                                Rect::from_center_size(r.center() - vec2(0., 14.), vec2(57., 41.));
-                            p.rect_filled(card, 9, Color32::from_white_alpha(90));
-                            text(&p, card.center(), &badge, 14., ink);
-                            text(
-                                &p,
-                                r.center() + vec2(0., 22.),
-                                &fitted(&p, &e.title, 14., r.width() - 8.),
-                                14.,
-                                ink,
-                            );
-                            if let Target::Shortcut(path) = &e.target
-                                && b.on_hover_text(path.to_string_lossy()).clicked()
-                            {
-                                if cmd || search::validate(e) {
-                                    open = Some(e.target.clone())
-                                } else {
-                                    app.error = true
-                                }
-                            }
-                            continue;
-                        }
-                        let b = if self.win {
-                            hit(ui, r, ("item", i))
-                        } else {
-                            folders::draggable(ui, r, ("item", i), folders::app_drag(e))
-                        };
-                        if !self.win
-                            && let Some(source) = b.dnd_release_payload::<folders::Drag>()
-                        {
-                            self.folders.pair(&source, e);
-                            self.folders.save(demo);
-                            self.page = 0;
-                            self.only_pins = false;
-                            app.query.clear();
-                        }
+                let offset = groups.len().saturating_sub(first).min(12);
+                for (n, e) in items
+                    .drain(..)
+                    .skip(first.saturating_sub(groups.len()))
+                    .take(12 - offset)
+                    .enumerate()
+                {
+                    let i = n + offset;
+                    let r = if list {
+                        let rw = (width - 32.) / 3.;
+                        box_at(
+                            left + 16. + rw * (i / 4) as f32,
+                            y + 132. + 55. * (i % 4) as f32,
+                            rw,
+                            52.,
+                        )
+                    } else {
+                        let rw = (width - 32.) / 6.;
+                        box_at(
+                            left + 16. + rw * (i % 6) as f32,
+                            y + 141. + slide + 110. * (i / 6) as f32,
+                            rw,
+                            98.,
+                        )
+                    };
+                    let doc = !tiles && self.page * 12 + i >= app_count;
+                    let cmd = self.page == 0 && i == 0 && action.is_some();
+                    if doc || cmd {
+                        let b = hit(ui, r, ("local", i));
                         if b.hovered() {
-                            p.rect_filled(r, 16, Color32::from_white_alpha(53));
+                            p.rect_filled(r, 16, Color32::from_white_alpha(64));
                         }
-                        if list {
+                        let badge = if cmd {
+                            "↗".into()
+                        } else if let Target::Shortcut(path) = &e.target {
+                            if e.title.ends_with(" /") {
+                                "[  ]".into()
+                            } else {
+                                path.extension()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_uppercase()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        let card =
+                            Rect::from_center_size(r.center() - vec2(0., 14.), vec2(57., 41.));
+                        p.rect_filled(card, 9, Color32::from_white_alpha(90));
+                        text(&p, card.center(), &badge, 14., ink);
+                        text(
+                            &p,
+                            r.center() + vec2(0., 22.),
+                            &fitted(&p, &e.title, 14., r.width() - 8.),
+                            14.,
+                            ink,
+                        );
+                        if let Target::Shortcut(path) = &e.target
+                            && b.on_hover_text(path.to_string_lossy()).clicked()
+                        {
+                            if cmd || search::validate(e) {
+                                open = Some(e.target.clone())
+                            } else {
+                                app.error = true
+                            }
+                        }
+                        continue;
+                    }
+                    let b = if self.win {
+                        hit(ui, r, ("item", i))
+                    } else {
+                        folders::draggable(ui, r, ("item", i), folders::app_drag(e))
+                    };
+                    if !self.win
+                        && let Some(source) = b.dnd_release_payload::<folders::Drag>()
+                    {
+                        self.folders.pair(&source, e);
+                        self.folders.save(demo);
+                        self.page = 0;
+                        self.only_pins = false;
+                        app.query.clear();
+                    }
+                    if b.hovered() {
+                        p.rect_filled(r, 16, Color32::from_white_alpha(53));
+                    }
+                    if list {
+                        self.icon(
+                            &p,
+                            e,
+                            Rect::from_center_size(
+                                r.left_center() + vec2(24., 0.),
+                                Vec2::splat(34.),
+                            ),
+                        );
+                        p.text(
+                            r.left_center() + vec2(50., 0.),
+                            Align2::LEFT_CENTER,
+                            fitted(&p, lang::caption(e, app.language), 14., r.width() - 70.),
+                            FontId::proportional(14.),
+                            ink,
+                        );
+                    } else {
+                        let mut live = false;
+                        if let Target::Window(id) = e.target
+                            && !app.demo
+                            && !self.tour
+                        {
+                            visible.push(id);
+                            if let std::collections::hash_map::Entry::Vacant(slot) =
+                                self.previews.entry(id)
+                                && let Some(thumb) = native::Preview::register(app.extra.hwnd, id)
+                            {
+                                slot.insert(thumb);
+                            }
+                            if let Some(thumb) = self.previews.get(&id) {
+                                live = thumb.show(
+                                    Rect::from_center_size(
+                                        r.center() - vec2(0., 14.),
+                                        vec2(84., 60.),
+                                    ),
+                                    ctx.pixels_per_point(),
+                                );
+                            }
+                        }
+                        if !live {
                             self.icon(
                                 &p,
                                 e,
-                                Rect::from_center_size(
-                                    r.left_center() + vec2(24., 0.),
-                                    Vec2::splat(34.),
-                                ),
+                                Rect::from_center_size(r.center() - vec2(0., 14.), vec2(44., 44.)),
                             );
-                            p.text(
-                                r.left_center() + vec2(50., 0.),
-                                Align2::LEFT_CENTER,
-                                fitted(&p, lang::caption(e, app.language), 14., r.width() - 70.),
-                                FontId::proportional(14.),
-                                ink,
-                            );
-                        } else {
-                            let mut live = false;
-                            if let Target::Window(id) = e.target
-                                && !app.demo
-                                && !self.tour
-                            {
-                                visible.push(id);
-                                if let std::collections::hash_map::Entry::Vacant(slot) =
-                                    self.previews.entry(id)
-                                    && let Some(thumb) =
-                                        native::Preview::register(app.extra.hwnd, id)
-                                {
-                                    slot.insert(thumb);
-                                }
-                                if let Some(thumb) = self.previews.get(&id) {
-                                    live = thumb.show(
-                                        Rect::from_center_size(
-                                            r.center() - vec2(0., 14.),
-                                            vec2(84., 60.),
-                                        ),
-                                        ctx.pixels_per_point(),
-                                    );
-                                }
-                            }
-                            if !live {
-                                self.icon(
-                                    &p,
-                                    e,
-                                    Rect::from_center_size(
-                                        r.center() - vec2(0., 14.),
-                                        vec2(44., 44.),
-                                    ),
-                                );
-                            }
-                            let title = lang::caption(e, app.language);
-                            let role = lang::role(e, app.language);
-                            if !role.is_empty() {
-                                text(
-                                    &p.with_clip_rect(r),
-                                    r.center() + vec2(0., 35.),
-                                    &fitted(&p, role, 11., r.width() - 6.),
-                                    11.,
-                                    ink,
-                                );
-                            }
+                        }
+                        let title = lang::caption(e, app.language);
+                        let role = lang::role(e, app.language);
+                        if !role.is_empty() {
                             text(
                                 &p.with_clip_rect(r),
-                                r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
-                                &fitted(&p, title, 13., r.width() - 6.),
-                                13.,
+                                r.center() + vec2(0., 35.),
+                                &fitted(&p, role, 11., r.width() - 6.),
+                                11.,
                                 ink,
                             );
                         }
-                        if is_pin(e) {
-                            text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
-                        }
-                        if b.secondary_clicked()
-                            && let Target::Shortcut(path) = &e.target
-                        {
-                            pin = Some(path.clone());
-                        }
-                        if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
-                            open = Some(e.target.clone())
-                        }
+                        text(
+                            &p.with_clip_rect(r),
+                            r.center() + vec2(0., if role.is_empty() { 27. } else { 18. }),
+                            &fitted(&p, title, 13., r.width() - 6.),
+                            13.,
+                            ink,
+                        );
+                    }
+                    if is_pin(app, e) {
+                        text(&p, r.right_top() + vec2(-11., 13.), "★", 13., accent);
+                    }
+                    if b.secondary_clicked()
+                        && let Target::Shortcut(path) = &e.target
+                    {
+                        pin = Some(path.clone());
+                    }
+                    if b.on_hover_text(lang::tooltip(e, app.language)).clicked() {
+                        open = Some(e.target.clone())
                     }
                 }
                 if let Some(path) = pin {
@@ -1749,6 +1705,41 @@ pub fn glass_tint(theme: usize) -> [u8; 3] {
 mod tests {
     use super::*;
     #[test]
+    fn player_closes_only_on_outside_click() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        app.demo = true;
+        let mut shell = app.shell.take().unwrap();
+        shell.animate = false;
+        shell.player = true;
+        for (pt, expected) in [(pos2(640., 90.), true), (pos2(600., 415.), false)] {
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                        events: vec![
+                            Event::PointerMoved(pt),
+                            Event::PointerButton {
+                                pos: pt,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default()
+                            .frame(Frame::NONE)
+                            .show(ctx, |ui| shell.draw(&mut app, ui));
+                    },
+                );
+            }
+            assert_eq!(shell.player, expected);
+        }
+    }
+    #[test]
     fn task_monitor_shortcuts_switch_views() {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1792,7 +1783,7 @@ mod tests {
         let mut shell = app.shell.take().unwrap();
         shell.start_menu();
         shell.folders.view = 1;
-        let pos = pos2(1006., 576.);
+        let pos = pos2(1006., 658.);
         let render = |app: &mut Panel, shell: &mut Shell, events: Vec<Event>| {
             ctx.run(
                 RawInput {
@@ -1849,13 +1840,20 @@ mod tests {
         let mut app = Panel::new(&cc);
         let mut shell = app.shell.take().unwrap();
         shell.start_menu();
+        shell.folders = folders::Folders::new(true);
+        let root = &desktop::program_roots()[0];
         app.apps = ["Word", "Excel", "Chrome"]
             .into_iter()
             .map(|n| Entry {
                 title: n.into(),
-                target: Target::Shortcut(n.into()),
+                target: Target::Shortcut(if n == "Chrome" {
+                    root.join("Chrome.lnk")
+                } else {
+                    root.join("Office").join(format!("{n}.lnk"))
+                }),
             })
             .collect();
+        let id = shell.folders.groups(&mut app.apps.iter().collect())[0].0;
         let render = |app: &mut Panel, shell: &mut Shell| {
             let f = ctx.run(
                 RawInput {
@@ -1883,12 +1881,12 @@ mod tests {
             app.language = i;
             let labels = render(&mut app, &mut shell);
             assert!(
-                labels.contains(&format!("{}  ·  2", shell.folders.name(0, i))),
+                labels.contains(&format!("{}  ·  2", shell.folders.name(id, i))),
                 "{labels:?}"
             );
         }
         app.language = 0;
-        shell.folders.active = Some(0);
+        shell.folders.active = Some(id);
         let names = render(&mut app, &mut shell);
         assert!(names.contains(&"Word".to_owned()));
         assert!(!names.contains(&"Chrome".to_owned()));

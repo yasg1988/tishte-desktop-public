@@ -141,8 +141,9 @@ impl Shell {
         p: &Painter,
         a: Rect,
         ink: Color32,
+        ty: f32,
     ) {
-        let r = box_at(a.width() - 400., tray_y(a, app) + 3., 46., 44.);
+        let r = box_at(a.width() - 400., ty + 3., 46., 44.);
         if self.settings.show || ui.rect_contains_pointer(r) {
             p.rect_filled(r.shrink(2.), 20, ink.gamma_multiply(0.14));
         }

@@ -817,7 +817,7 @@ impl Shell {
         l: usize,
     ) {
         self.files.dark = self.settings.dark(self.current);
-        let r = box_at(92., 22., 50., 50.);
+        let r = box_at(86., TOP_INSET, 50., 50.);
         self.glass(p, a, r, 21);
         let c = r.center();
         p.rect_filled(

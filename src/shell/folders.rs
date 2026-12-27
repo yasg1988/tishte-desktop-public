@@ -1,22 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
-const OFTEN: usize = usize::MAX;
-const RECENT: usize = usize::MAX - 1;
-fn smart(id: usize) -> bool {
-    id == OFTEN || id == RECENT
-}
-fn auxiliary(name: &str) -> bool {
-    [
-        "деинсталл",
-        "удалить ",
-        "uninstall",
-        "диспетчер записи",
-        "журнал телеметрии",
-        "языковые параметры",
-    ]
-    .iter()
-    .any(|s| name.starts_with(s))
-}
+const FIRST_NATIVE: usize = 1_000_000;
 pub(super) fn unique(entries: &mut Vec<&Entry>) {
     let mut names = std::collections::HashSet::new();
     entries.retain(|e| {
@@ -41,41 +25,7 @@ impl Folders {
             self.save(false);
         }
     }
-    fn uses(&self, e: &Entry) -> u64 {
-        self.data["uses"][key(e)].as_u64().unwrap_or(0)
-    }
-    pub fn recent(&mut self, apps: &[Entry]) {
-        if self.count == apps.len() {
-            return;
-        }
-        self.count = apps.len();
-        self.created.clear();
-        for e in apps {
-            if let Target::Shortcut(p) = &e.target
-                && let Ok(time) = p.metadata().and_then(|m| m.created())
-                && time.elapsed().is_ok_and(|d| d.as_secs() < 30 * 86400)
-            {
-                self.created.insert(key(e), time);
-            }
-        }
-    }
-    pub fn select(&self, items: &mut Vec<&Entry>, id: usize) {
-        match id {
-            OFTEN => {
-                items.retain(|e| self.uses(e) > 0);
-                items.sort_by_cached_key(|e| std::cmp::Reverse(self.uses(e)));
-                items.truncate(12);
-            }
-            RECENT => {
-                items.retain(|e| self.created.contains_key(&key(e)));
-                items.sort_by_cached_key(|e| std::cmp::Reverse(self.created[&key(e)]));
-                items.truncate(12);
-            }
-            _ => items.retain(|e| self.id(e) == id),
-        }
-    }
 }
-
 const NAMES: [[&str; 4]; 11] = [
     ["Офис", "Офис", "Офис", "Офис"],
     ["Браузеры", "Браузер-влак", "Браузервлӓ", "Браузерлар"],
@@ -94,27 +44,6 @@ const NAMES: [[&str; 4]; 11] = [
     ["Другие", "Весышт", "Весӹвлӓ", "Башка"],
     ["Папка", "Папке", "Папка", "Папка"],
 ];
-const RULES: [&str; 9] = [
-    "word|excel|powerpoint|outlook|onenote|publisher|office|access 20|microsoft access|wps |libreoffice|acrobat",
-    "chrome|edge|firefox|opera|браузер|browser|brave|vivaldi",
-    "telegram|whatsapp|discord|zoom|teams|skype|signal|viber",
-    "chatgpt|codex|claude|copilot|ollama|gemini|deepseek",
-    "visual studio|git |github|android studio|powershell|terminal|терминал|python|rustup|jetbrains|idea|docker|node.js",
-    "paint|figma|photoshop|illustrator|blender|corel|inkscape|gimp|фотограф|ножницы",
-    "vlc|плеер|player|obs studio|spotify|music|музык|камера|video|audacity",
-    "steam|xbox|игры|epic games|minecraft|gog galaxy",
-    "windows|диспетчер|проводник|параметры|панель управ|калькулятор|блокнот|реестр|system|настройки|службы|диск|task manager|explorer|notepad",
-];
-fn category(name: &str) -> usize {
-    let n = name.to_lowercase();
-    if auxiliary(&n) {
-        return 9;
-    }
-    RULES
-        .iter()
-        .position(|s| s.split('|').any(|t| n.contains(t)))
-        .unwrap_or(9)
-}
 fn key(e: &Entry) -> String {
     match &e.target {
         Target::Shortcut(p) => p.to_string_lossy().into_owned(),
@@ -125,10 +54,12 @@ pub(super) struct Folders {
     pub active: Option<usize>,
     pub view: usize,
     data: Value,
-    pub parent: usize,
     pub files: search::Files,
-    created: std::collections::HashMap<String, std::time::SystemTime>,
-    count: usize,
+    // Native folder identifiers live separately from the old manual groups.
+    native: HashMap<usize, (String, Option<usize>)>,
+    paths: HashMap<PathBuf, Option<usize>>,
+    history: Vec<(Option<usize>, usize)>,
+    ranks: HashMap<usize, u64>,
 }
 #[derive(Clone)]
 pub(super) enum Drag {
@@ -150,10 +81,11 @@ impl Folders {
             active: None,
             view,
             data,
-            parent: 0,
             files: Default::default(),
-            created: Default::default(),
-            count: 0,
+            native: Default::default(),
+            paths: Default::default(),
+            history: Default::default(),
+            ranks: Default::default(),
         }
     }
     pub fn save(&mut self, demo: bool) {
@@ -162,11 +94,52 @@ impl Folders {
             pref("folders.json", &self.data.to_string());
         }
     }
-    pub fn id(&self, e: &Entry) -> usize {
-        self.data["apps"][key(e)]
-            .as_u64()
-            .map(|v| v as usize)
-            .unwrap_or_else(|| category(&e.title))
+    fn directory(&mut self, relative: &std::path::Path) -> Option<usize> {
+        if let Some(id) = self.paths.get(relative) {
+            return *id;
+        }
+        let mut parent = None;
+        let mut path = PathBuf::new();
+        for part in relative.iter() {
+            path.push(part);
+            let name = path.to_string_lossy().to_lowercase();
+            let next = FIRST_NATIVE + self.data["startPaths"].as_object().map_or(0, |o| o.len());
+            let id = self.data["startPaths"][&name].as_u64().map_or_else(
+                || {
+                    self.data["startPaths"][&name] = json!(next);
+                    next
+                },
+                |id| id as usize,
+            );
+            self.native
+                .entry(id)
+                .or_insert_with(|| (part.to_string_lossy().into_owned(), parent));
+            parent = Some(id);
+        }
+        self.paths.insert(relative.into(), parent);
+        parent
+    }
+    fn id(&mut self, e: &Entry) -> Option<usize> {
+        if let Some(id) = self.data["apps"][key(e)].as_u64() {
+            return Some(id as usize);
+        }
+        let Target::Shortcut(p) = &e.target else {
+            return None;
+        };
+        let dir = desktop::program_relative(p)?.parent()?;
+        self.paths.get(dir).copied().flatten()
+    }
+    pub fn back(&mut self) -> usize {
+        let (parent, page) = self.history.pop().unwrap_or_default();
+        self.active = parent;
+        page
+    }
+    fn enter(&mut self, id: usize, page: usize) {
+        if self.active.is_none() {
+            self.history.clear();
+        }
+        self.history.push((self.active, page));
+        self.active = Some(id);
     }
     pub fn name(&self, id: usize, lang: usize) -> String {
         self.data["names"][id.to_string()]
@@ -174,23 +147,13 @@ impl Folders {
             .filter(|v| !v.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                match id {
-                    OFTEN => ["Частые", "Чӱчкыдын", "Чӹчкӹдӹ", "Еш кулланыла"][lang],
-                    RECENT => ["Недавно добавлены", "У-влак", "Увлӓ", "Яңалар"][lang],
-                    _ => NAMES[id.min(10)][lang],
-                }
-                .to_string()
+                self.native
+                    .get(&id)
+                    .map(|v| v.0.clone())
+                    .unwrap_or_else(|| NAMES[id.min(10)][lang].to_string())
             })
     }
     pub fn move_to(&mut self, drag: &Drag, id: usize) {
-        if smart(id) {
-            return;
-        }
-        if let Drag::Folder(old) = drag
-            && smart(*old)
-        {
-            return;
-        }
         match drag {
             Drag::App(k) => self.data["apps"][k] = json!(id),
             Drag::Folder(old) => {
@@ -204,7 +167,7 @@ impl Folders {
     fn rank(&self, id: usize) -> u64 {
         self.data["order"][id.to_string()]
             .as_u64()
-            .unwrap_or(id as u64)
+            .unwrap_or_else(|| self.ranks.get(&id).copied().unwrap_or(id as u64))
     }
     pub fn pair(&mut self, source: &Drag, e: &Entry) {
         if let Drag::App(k) = source
@@ -214,24 +177,49 @@ impl Folders {
             self.data["next"] = json!(id + 1);
             self.move_to(source, id);
             self.move_to(&Drag::App(key(e)), id);
+            self.history.clear();
             self.active = Some(id);
             self.view = 0;
         }
     }
-    pub fn groups<'a>(&self, items: &[&'a Entry]) -> Vec<(usize, Vec<&'a Entry>)> {
+    // Keep direct shortcuts in items. Child folder previews include descendants.
+    pub fn groups<'a>(&mut self, items: &mut Vec<&'a Entry>) -> Vec<(usize, Vec<&'a Entry>)> {
         let mut out = std::collections::BTreeMap::new();
-        for &e in items {
-            out.entry(self.id(e)).or_insert_with(Vec::new).push(e);
-        }
-        let mut out: Vec<_> = out.into_iter().collect();
-        out.sort_by_key(|(id, _)| self.rank(*id));
-        for id in [OFTEN, RECENT] {
-            let mut dynamic = items.to_vec();
-            self.select(&mut dynamic, id);
-            if !dynamic.is_empty() {
-                out.push((id, dynamic));
+        // Resolve every parent before applying saved placements, independent of app order.
+        for entry in items.iter() {
+            if let Target::Shortcut(p) = &entry.target
+                && let Some(path) = desktop::program_relative(p).and_then(|p| p.parent())
+            {
+                self.directory(path);
             }
         }
+        items.retain(|&e| {
+            let mut folder = self.id(e);
+            if folder == self.active {
+                return true;
+            }
+            // Limit ancestry for a corrupt settings file as well as a deep directory.
+            for _ in 0..32 {
+                let Some(id) = folder else {
+                    break;
+                };
+                folder = self.native.get(&id).and_then(|v| v.1);
+                if folder == self.active {
+                    out.entry(id).or_insert_with(Vec::new).push(e);
+                    break;
+                }
+            }
+            false
+        });
+        let mut out: Vec<_> = out.into_iter().collect();
+        out.sort_by_cached_key(|(id, _)| self.name(*id, 0).to_lowercase());
+        self.ranks.clear();
+        self.ranks.extend(
+            out.iter()
+                .enumerate()
+                .map(|(rank, (id, _))| (*id, rank as u64)),
+        );
+        out.sort_by_key(|(id, _)| self.rank(*id));
         out
     }
 }
@@ -282,10 +270,10 @@ impl Shell {
         } else {
             [(2, 2), (3, 3), (4, 3)][size]
         };
-        let side = (r.width() - 12.).min(164.);
+        let side = (r.width() - 12.).min(r.height() - 26.);
         let w = side * [0.82, 1., 1.][size];
         let h = if nx == 4 { w * 0.75 } else { w };
-        let tile = Rect::from_center_size(r.center() - vec2(0., 15.), vec2(w, h));
+        let tile = Rect::from_center_size(r.center() - vec2(0., 12.), vec2(w, h));
         let color = self.folders.data["colors"][&k].as_u64().unwrap_or(0).min(3) as usize;
         let b = draggable(ui, r, ("folder", id), Drag::Folder(id));
         let tint = [
@@ -296,12 +284,12 @@ impl Shell {
         ][color];
         p.rect_filled(
             tile,
-            22,
+            15,
             tint.gamma_multiply(if b.contains_pointer() { 0.34 } else { 0.18 }),
         );
         p.rect_stroke(
             tile,
-            22,
+            15,
             Stroke::new(1.3, Color32::from_white_alpha(160)),
             StrokeKind::Inside,
         );
@@ -376,7 +364,6 @@ impl Shell {
             );
             if let Some(source) = icon.dnd_release_payload::<Drag>() {
                 if matches!(source.as_ref(), Drag::App(_)) {
-                    self.folders.parent = self.page;
                     self.folders.pair(&source, e);
                     self.page = 0;
                 } else {
@@ -385,7 +372,7 @@ impl Shell {
                 self.folders.save(demo);
             }
             if icon.on_hover_text(lang::tooltip(e, lang)).clicked() {
-                if selected == 0 {
+                if selected == 0 || id >= FIRST_NATIVE {
                     enter = true
                 } else {
                     *open = Some(e.target.clone())
@@ -397,46 +384,50 @@ impl Shell {
             self.folders.save(demo);
         }
         if enter {
-            self.folders.parent = self.page;
+            self.folders.enter(id, self.page);
             self.page = 0;
-            self.folders.active = Some(id);
         }
     }
 }
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn dynamic_groups() {
-        let mut f = Folders::new(true);
-        let item = |title: &str| Entry {
-            title: title.into(),
-            target: Target::Shortcut(title.into()),
-        };
-        let apps = [item("Telegram Desktop"), item("Telegram"), item("Word")];
-        let mut entries = apps.iter().collect::<Vec<_>>();
-        unique(&mut entries);
-        assert_eq!(entries.len(), 2);
-        f.data["uses"]["Word"] = json!(4);
-        f.select(&mut entries, OFTEN);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].title, "Word");
-        assert_eq!(category("Uninstall Telegram"), 9);
-    }
     use super::*;
     #[test]
-    fn categories() {
-        for (name, id) in [
-            ("Word", 0),
-            ("Excel", 0),
-            ("PowerPoint", 0),
-            ("Chrome", 1),
-            ("Codex", 3),
-            ("Git Bash", 4),
-            ("Notepad", 8),
-            ("unknown", 9),
-        ] {
-            assert_eq!(category(name), id);
-        }
+    fn start_tree() {
+        let mut f = Folders::new(true);
+        let roots = desktop::program_roots();
+        let link = |i: usize, name: &str| Entry {
+            title: name.into(),
+            target: Target::Shortcut(roots[i].join(name)),
+        };
+        let entries = [
+            link(0, "Chrome.lnk"),
+            link(0, r"Tools\Editor.lnk"),
+            link(1, r"tools\More\Editor.lnk"),
+            link(1, r"Tools\Console.lnk"),
+        ];
+        let all = || entries.iter().collect::<Vec<_>>();
+        let mut items = all();
+        let groups = f.groups(&mut items);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1.len(), 3);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Chrome.lnk");
+        let top = groups[0].0;
+        f.enter(top, 2);
+        items = all();
+        let children = f.groups(&mut items);
+        assert_eq!(items.len(), 2);
+        assert_eq!(children.len(), 1);
+        assert_eq!(f.name(children[0].0, 0), "More");
+        f.enter(children[0].0, 1);
+        items = all();
+        assert!(f.groups(&mut items).is_empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(f.back(), 1);
+        assert_eq!(f.active, Some(top));
+        assert_eq!(f.back(), 2);
+        assert_eq!(f.active, None);
     }
     #[test]
     fn virtual_folders() {
@@ -453,10 +444,11 @@ mod tests {
         let mut restored = Folders::new(true);
         restored.data = serde_json::from_str(&stored).unwrap();
         assert_eq!(restored.id(&a), restored.id(&b));
-        assert_eq!(restored.id(&a), 10);
-        assert_eq!(f.groups(&[&a, &b]).len(), 1);
+        assert_eq!(restored.id(&a), Some(10));
+        f.active = None;
+        assert_eq!(f.groups(&mut vec![&a, &b]).len(), 1);
         f.move_to(&app_drag(&a), 0);
-        assert_eq!(f.groups(&[&a, &b]).len(), 2);
+        assert_eq!(f.groups(&mut vec![&a, &b]).len(), 2);
         for lang in 0..4 {
             assert!(!f.name(9, lang).is_empty());
         }

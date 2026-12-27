@@ -96,30 +96,39 @@ impl Dock {
                 .and_then(|_| fs::rename(tmp, path));
         }
     }
-    pub fn pins(&self, defaults: &[Entry]) -> Vec<Entry> {
-        defaults
+    pub fn pins(&self, selected: &[Entry]) -> Vec<Entry> {
+        // pins.txt is shared with Start. Older versions also kept explicit taskbar pins.
+        selected
             .iter()
-            .chain(&self.pins)
-            .filter(|e| !self.hidden.contains(&items::alias(&e.title)))
+            .chain(
+                self.pins
+                    .iter()
+                    .filter(|e| !self.hidden.contains(&items::alias(&e.title))),
+            )
             .cloned()
             .collect()
     }
-    pub fn toggle(&mut self, item: &Item) {
+    pub fn toggle(&mut self, item: &Item, selected: &[Entry]) -> Option<PathBuf> {
         let key = &item.key;
-        if matches!(item.entry.target, Target::Shortcut(_)) {
+        // Remove old per-dock copies so an unpinned item stays unpinned on restart.
+        if self.pins.iter().any(|p| items::alias(&p.title) == *key) || self.hidden.contains(key) {
             self.pins.retain(|p| items::alias(&p.title) != *key);
-            if !self.hidden.contains(key) {
-                self.hidden.push(key.clone());
-            }
-        } else if let Some(e) = desktop::programs()
-            .into_iter()
-            .find(|p| items::alias(&p.title) == *key)
-        {
-            self.hidden.retain(|v| v != key);
-            self.pins.push(e);
+            self.hidden.retain(|k| k != key);
+            #[cfg(not(test))]
+            self.save();
         }
-        #[cfg(not(test))]
-        self.save();
+        match &item.entry.target {
+            Target::Shortcut(path) => selected
+                .iter()
+                .any(|p| p.target == item.entry.target)
+                .then(|| path.clone()),
+            Target::Window(_) => desktop::programs()
+                .into_iter()
+                .find_map(|p| match p.target {
+                    Target::Shortcut(path) if items::alias(&p.title) == *key => Some(path),
+                    _ => None,
+                }),
+        }
     }
     pub fn arrange(&self, apps: &mut [Item]) {
         if !self.order.is_empty() {
@@ -226,8 +235,10 @@ mod tests {
         items.reverse();
         dock.arrange(&mut items);
         assert_eq!(items[0].key, "d");
-        dock.toggle(&items[0]);
-        assert!(dock.pins(&[items[0].entry.clone()]).is_empty());
+        let selected = std::slice::from_ref(&items[0].entry);
+        assert_eq!(dock.pins(selected).len(), 1);
+        assert_eq!(dock.toggle(&items[0], selected), Some(PathBuf::from("d")));
+        assert!(dock.pins(&[]).is_empty());
     }
     #[test]
     fn offset_monitor() {

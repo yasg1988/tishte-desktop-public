@@ -95,6 +95,45 @@ pub fn windows() -> Vec<Entry> {
     }
     list
 }
+/// Respect redirected Start menus. The user directory wins on equal relative paths.
+pub fn program_roots() -> &'static [PathBuf] {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{
+            FOLDERID_CommonPrograms, FOLDERID_Programs, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        },
+    };
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        [
+            (FOLDERID_Programs, "APPDATA"),
+            (FOLDERID_CommonPrograms, "ProgramData"),
+        ]
+        .into_iter()
+        .filter_map(|(id, var)| {
+            // The allocated PWSTR belongs to us even if UTF-16 conversion fails.
+            let path = unsafe {
+                SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None)
+                    .ok()
+                    .and_then(|raw| {
+                        let p = raw.to_string().ok();
+                        CoTaskMemFree(Some(raw.0.cast()));
+                        p.map(PathBuf::from)
+                    })
+            };
+            path.or_else(|| {
+                env::var_os(var)
+                    .map(|base| PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"))
+            })
+        })
+        .collect()
+    })
+}
+pub fn program_relative(p: &Path) -> Option<&Path> {
+    program_roots()
+        .iter()
+        .find_map(|root| p.strip_prefix(root).ok())
+}
 pub fn programs() -> Vec<Entry> {
     fn scan(dir: &Path, entries: &mut Vec<Entry>, depth: u8) {
         if depth == 0 {
@@ -104,6 +143,11 @@ pub fn programs() -> Vec<Entry> {
         for f in files.flatten() {
             let Ok(ft) = f.file_type() else { continue };
             if ft.is_dir() {
+                use std::os::windows::fs::MetadataExt;
+                if !f.metadata().is_ok_and(|m| m.file_attributes() & 0x400 == 0) {
+                    continue;
+                }
+
                 scan(&f.path(), entries, depth - 1)
             } else if ft.is_file()
                 && f.path()
@@ -125,18 +169,24 @@ pub fn programs() -> Vec<Entry> {
         }
     }
     let mut entries = vec![];
-    for var in ["APPDATA", "ProgramData"] {
-        if let Some(base) = env::var_os(var) {
-            scan(
-                &PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"),
-                &mut entries,
-                8,
-            );
-        }
+    for dir in program_roots() {
+        scan(dir, &mut entries, 32);
     }
+    merge_shortcuts(&mut entries);
     entries.sort_by_cached_key(|e| e.title.to_lowercase());
-    entries.dedup_by(|a, b| a.title.eq_ignore_ascii_case(&b.title));
     entries
+}
+fn merge_shortcuts(entries: &mut Vec<Entry>) {
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| match &e.target {
+        Target::Shortcut(p) => seen.insert(
+            program_relative(p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .to_lowercase(),
+        ),
+        Target::Window(_) => false,
+    });
 }
 pub fn open(target: &Target) -> bool {
     unsafe {
@@ -208,6 +258,24 @@ pub fn notifications() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relative_shortcut_precedence() {
+        let roots = program_roots();
+        let make = |i: usize, name: &str| Entry {
+            title: "Editor".into(),
+            target: Target::Shortcut(roots[i].join(name)),
+        };
+        let first = make(0, r"Tools\Editor.lnk");
+        let mut items = vec![
+            first.clone(),
+            make(1, r"TOOLS\editor.lnk"),
+            make(1, r"Office\Editor.lnk"),
+            make(1, "Editor.lnk"),
+        ];
+        merge_shortcuts(&mut items);
+        assert_eq!(items.len(), 3);
+        assert!(items[0] == first);
+    }
     #[test]
     fn start_menu_entries_are_shortcuts() {
         let entries = programs();

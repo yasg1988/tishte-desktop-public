@@ -268,32 +268,47 @@ impl Shell {
             self.effects.poll(&ctx, app)
         }
         let l = app.language;
-        let cx = w / 2.;
-        let controls = box_at(w - 354., tray_y(a, app) + 3., 46., 44.);
-        if self.effects.controls || ui.rect_contains_pointer(controls) {
-            p.rect_filled(controls.shrink(2.), 20, ink.gamma_multiply(0.14));
-        }
-        for (i, offset) in [-4., 5., -2.].iter().enumerate() {
-            let y = controls.center().y + (i as f32 - 1.) * 7.;
-            p.hline(
-                controls.center().x - 10. ..=controls.center().x + 10.,
-                y,
-                Stroke::new(1.3, ink),
-            );
-            p.circle_filled(pos2(controls.center().x + offset, y), 2.8, ink);
-        }
+        let cx = (w / 2.).min(w - 415.);
         let title = ["Управление", "Виктарымаш", "Виктӓрӹмӓш", "Идарә итү"][l];
-        if hit(ui, controls, "control-toggle")
-            .on_hover_text(title)
-            .clicked()
-        {
-            self.effects.controls = !self.effects.controls;
-            self.menu = false;
-            self.gallery = None;
-            self.player = false;
-            self.settings.show = false;
+        let ty = a.height() - 87.
+            + ctx.animate_bool_with_time(
+                ui.id().with("hide"),
+                app.session.shelf.is_none()
+                    && self.autohide
+                    && !self.menu
+                    && ctx.pointer_hover_pos().unwrap_or_default().y < a.height() - 117.,
+                0.24,
+            ) * 96.;
+        let controls = if app.session.shelf.is_none() {
+            box_at(w - 354., ty + 3., 46., 44.)
+        } else {
+            Rect::NOTHING
+        };
+        if app.session.shelf.is_none() {
+            if self.effects.controls || ui.rect_contains_pointer(controls) {
+                p.rect_filled(controls.shrink(2.), 20, ink.gamma_multiply(0.14));
+            }
+            for (i, offset) in [-4., 5., -2.].iter().enumerate() {
+                let y = controls.center().y + (i as f32 - 1.) * 7.;
+                p.hline(
+                    controls.center().x - 10. ..=controls.center().x + 10.,
+                    y,
+                    Stroke::new(1.3, ink),
+                );
+                p.circle_filled(pos2(controls.center().x + offset, y), 2.8, ink);
+            }
+            if hit(ui, controls, "control-toggle")
+                .on_hover_text(title)
+                .clicked()
+            {
+                self.effects.controls = !self.effects.controls;
+                self.menu = false;
+                self.gallery = None;
+                self.player = false;
+                self.settings.show = false;
+            }
         }
-        if cx >= 282. {
+        if cx >= 294. {
             let active = app.extra.timer.is_some() || app.extra.notice;
             let song = if app.extra.notice {
                 ["Время вышло", "Жап эртен", "Жеп эртен", "Вакыт чыкты"][l].to_owned()
@@ -317,7 +332,7 @@ impl Shell {
                 f32::from(self.player)
             };
             let wide = (244. + anim * 36.).min(2. * (cx - 92.));
-            let r = box_at(cx - wide / 2., 22., wide, 50. + anim * 112.);
+            let r = box_at(cx - wide / 2., TOP_INSET, wide, 50. + anim * 112.);
             self.glass(&p, a, r, 25);
             let center = pos2(cx, 47.);
             if let Some(cover) = &self.effects.cover
@@ -346,7 +361,7 @@ impl Shell {
                     accent,
                 );
             }
-            if hit(ui, box_at(r.left(), 22., wide, 50.), "music")
+            if hit(ui, box_at(r.left(), TOP_INSET, wide, 50.), "music")
                 .on_hover_text(&song)
                 .clicked()
             {
@@ -357,6 +372,15 @@ impl Shell {
                 if app.extra.notice {
                     app.extra.notice = false;
                 }
+            }
+            if self.player
+                && !self.tour
+                && ctx.input(|i| {
+                    i.pointer.primary_clicked()
+                        && i.pointer.interact_pos().is_some_and(|pos| !r.contains(pos))
+                })
+            {
+                self.player = false;
             }
             if self.player && anim > 0.9 {
                 for (i, label) in ["|◀", "▶ II", "▶|"].iter().enumerate() {
@@ -430,7 +454,7 @@ impl Shell {
             }
         }
         if self.effects.controls {
-            let dy = tray_y(a, app) - 438.;
+            let dy = a.height() - 564.;
             let card = box_at(w - 293., 90. + dy, 269., 336.);
             self.glass(&p, a, card, 26);
             text(&p, pos2(card.center().x, 117. + dy), title, 18., ink);
