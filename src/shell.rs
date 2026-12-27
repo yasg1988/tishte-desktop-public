@@ -452,13 +452,23 @@ impl Shell {
         )
     }
     fn glass(&self, p: &Painter, a: Rect, r: Rect, radius: u8) {
+        self.glass_surface(p, a, r, radius, false);
+    }
+    fn glass_surface(&self, p: &Painter, a: Rect, r: Rect, radius: u8, menu: bool) {
         let dark = self.settings.dark(self.current);
         let size = self.bg.size_vec2();
         let scaled = size * (a.width() / size.x).max(a.height() / size.y);
         let uv = |pt: Pos2| pos2(0.5, 0.5) + (pt - a.center()) / scaled;
         let tint = self.settings.tint(self.current);
         let widget = r.height() <= 140. && r.width() <= 430.;
-        let alpha = if widget && self.clear {
+        let alpha = if menu {
+            match (self.clear, dark) {
+                (true, true) => 78,
+                (true, false) => 85,
+                (false, true) => 153,
+                (false, false) => 162,
+            }
+        } else if widget && self.clear {
             if dark { 76 } else { 84 }
         } else if widget {
             if dark { 128 } else { 139 }
@@ -482,9 +492,16 @@ impl Shell {
             eframe::epaint::RectShape::filled(r, radius, Color32::WHITE)
                 .with_texture(self.blur.id(), area),
         );
-        if widget {
-            let detail = if self.clear { 116 } else { 73 };
-            let lens = Rect::from_center_size(area.center(), area.size() * 0.96);
+        if menu || widget {
+            // The large Start lens needs less magnification to keep scenery
+            // continuous across its rim. Reuse the resident wallpaper texture.
+            let (detail, scale) = match (menu, self.clear) {
+                (true, true) => (160, 0.985),
+                (true, false) => (56, 0.985),
+                (false, true) => (116, 0.96),
+                (false, false) => (73, 0.96),
+            };
+            let lens = Rect::from_center_size(area.center(), area.size() * scale);
             p.add(
                 eframe::epaint::RectShape::filled(r, radius, Color32::from_white_alpha(detail))
                     .with_texture(self.bg.id(), lens),
@@ -547,14 +564,56 @@ impl Shell {
             radius,
             Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], alpha),
         );
-        let shine = if widget {
+        if menu {
+            // Taper the reflection off towards the centre, then strengthen the
+            // tint behind the lower labels. Keep the rounded corners clear.
+            let mut glaze = eframe::epaint::Mesh::default();
+            let stops = [
+                (0., 74u8),
+                (0.003, 72),
+                (0.012, 67),
+                (0.03, 60),
+                (0.055, 49),
+                (0.08, 38),
+                (0.095, 32),
+                (0.32, 0),
+                (0.60, 14),
+                (0.81, 44),
+                (0.92, 35),
+                (0.95, 32),
+                (0.98, 30),
+                (0.995, 29),
+                (1., 28),
+            ];
+            for (i, (fraction, alpha)) in stops.into_iter().enumerate() {
+                let y = r.top() + fraction * r.height();
+                let dy = (cap - (y - r.top()).min(r.bottom() - y)).max(0.);
+                let dx = cap - (cap * cap - dy * dy).max(0.).sqrt();
+                let color = if fraction < 0.32 {
+                    Color32::from_white_alpha(if dark { alpha / 2 } else { alpha })
+                } else {
+                    Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], alpha)
+                };
+                glaze.colored_vertex(pos2(r.left() + dx, y), color);
+                glaze.colored_vertex(pos2(r.right() - dx, y), color);
+                if i > 0 {
+                    let j = 2 * i as u32;
+                    glaze.add_triangle(j - 2, j - 1, j);
+                    glaze.add_triangle(j, j - 1, j + 1);
+                }
+            }
+            p.add(Shape::mesh(glaze));
+        }
+        let shine = if menu {
+            85
+        } else if widget {
             68
         } else if dark {
             27
         } else {
             53
         };
-        if widget {
+        if widget || menu {
             p.rect_stroke(
                 r.shrink(3.7),
                 radius.saturating_sub(4),
@@ -565,7 +624,7 @@ impl Shell {
         p.rect_stroke(
             r,
             radius,
-            Stroke::new(1.2, Color32::from_white_alpha(168)),
+            Stroke::new(1.2, Color32::from_white_alpha(if menu { 210 } else { 168 })),
             StrokeKind::Inside,
         );
         p.rect_stroke(
@@ -1164,7 +1223,7 @@ impl Shell {
                     );
                     p.rect_filled(a, 0, Color32::from_black_alpha((35. * focus) as u8));
                 }
-                self.glass(&p, a, panel, 34);
+                self.glass_surface(&p, a, panel, 34, true);
                 if let Some(id) = self.folders.active {
                     let back = box_at(left + 16., y + 16., width - 390., 44.);
                     let heading = self.folders.heading(id, app.language);
@@ -1213,8 +1272,14 @@ impl Shell {
                     if dark {
                         Color32::from_black_alpha(78)
                     } else {
-                        Color32::from_white_alpha(140)
+                        Color32::from_white_alpha(if self.clear { 91 } else { 140 })
                     },
+                );
+                p.rect_stroke(
+                    find,
+                    22,
+                    Stroke::new(1., Color32::from_white_alpha(115)),
+                    StrokeKind::Inside,
                 );
                 let edit = ui.put(
                     find.shrink2(vec2(18., 9.)),
@@ -1926,6 +1991,44 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn start_glass_preserves_wallpaper_detail_in_both_modes() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = Panel::new(&cc);
+        let mut shell = app.shell.take().unwrap();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.));
+        let panel = Rect::from_center_size(screen.center(), vec2(960., 425.));
+        let mut opacity = vec![];
+        for clear in [false, true] {
+            shell.clear = clear;
+            let frame = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    shell.glass_surface(&ctx.debug_painter(), screen, panel, 34, true);
+                },
+            );
+            let mut layers = frame.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Rect(rect) if rect.rect == panel && rect.brush.is_some() => Some(rect),
+                _ => None,
+            });
+            let blur = layers.next().unwrap();
+            let detail = layers.next().unwrap();
+            assert_eq!(
+                blur.brush.as_ref().unwrap().fill_texture_id,
+                shell.blur.id()
+            );
+            assert_eq!(
+                detail.brush.as_ref().unwrap().fill_texture_id,
+                shell.bg.id()
+            );
+            opacity.push(detail.fill.a());
+        }
+        assert!(opacity[0] > 0 && opacity[1] > opacity[0]);
     }
     #[test]
     fn start_menu_render_stress() {
